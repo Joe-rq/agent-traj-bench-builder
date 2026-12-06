@@ -31,6 +31,7 @@ printf '%s\n' "$PROMPT" > "$RUN_DIR/prompt.md"
 
 ARGS=( exec -s workspace-write -C "$WORKSPACE" --skip-git-repo-check --ephemeral
        --ignore-user-config --ignore-rules
+       -c 'approval_policy="never"'
        -c 'web_search="disabled"'
        -c "model_reasoning_effort=\"$EFFORT\""
        --json -o "$AGENT_OUT/last-message.txt" )

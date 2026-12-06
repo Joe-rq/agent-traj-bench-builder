@@ -20,8 +20,10 @@
 | `build_release.py` | `release/tasks/01-duration-cli/` 生成；13 个文件 |
 | `build_dataset.py` | 1 行 `tasks.jsonl`；字段齐全 |
 | `scan_release.py` | 0 命中 |
-| 单元 / 端到端测试 | 63/63 通过 |
+| 单元 / 端到端测试 | 65/65 通过（容器测试在无 Docker 时 skip） |
 | 仓库自扫 | `python3 scripts/scan_release.py .` 0 命中 |
+| 容器 runner | 镜像构建成功（codex 0.174.0）；假 codex 镜像端到端 run 通过（read-only / 宿主 UID / 三处挂载） |
+| 真实容器 Codex run | `run-container-02` **PASS**：agent 在容器内改 `duration_cli/parser.py`，verifier rc=0，约 61 秒；`run.json.model` 为 `codex-container-default`（需在 `bench.toml` 设 `model` 才记实际模型名） |
 | 路径穿越 / 软硬链 | `test_paths`、`cheat_path`、`release.keep` 的 `..`/Windows 路径/软链/硬链均被闸拒绝；静态闸失败时 selfcheck 不再执行动态探针；agent 运行后新增软链会让 verifier 拒绝评分 |
 | setup 完整性 | setup 在自检/实跑/补丁重验中按同一顺序运行；若改动 public 产品代码或测试则判失败 |
 | 发布闸 | 缺 results、记录不能同时匹配当前指纹+setup、有效次数 <2、通过 <1、`held` 默认拒绝；示例用 `allow_unvalidated=true` |

@@ -549,6 +549,27 @@ class ReviewFixesTest(unittest.TestCase):
             result = helpers.python("scan_release.py", tmp)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_container_runner_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = pathlib.Path(tmp) / "ws"
+            run = pathlib.Path(tmp) / "run"
+            ws.mkdir()
+            run.mkdir()
+            result = helpers.run(
+                ["bash", str(helpers.SCRIPTS / "runners" / "container-codex.sh")],
+                env={
+                    "WORKSPACE": str(ws),
+                    "RUN_DIR": str(run),
+                    "PROMPT": "hi",
+                    "BENCH_CONTAINER_DRY_RUN": "1",
+                },
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--read-only", result.stdout)
+            self.assertIn("--user", result.stdout)
+            self.assertIn("--cap-drop", result.stdout)
+            self.assertIn("/workspace", result.stdout)
+
     def test_build_release_rejects_empty_keep(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")

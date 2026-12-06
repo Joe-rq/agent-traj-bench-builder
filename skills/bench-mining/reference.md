@@ -266,7 +266,7 @@ bash scripts/run_task.sh <task> run-01
 5. 跑 `private/run_verifier.sh`；
 6. 写 `changes.diff` 与 `run.json`。
 
-> **读隔离边界**：参考 Codex runner 用 `env -i` 只传最小环境、移除 `TASK_DIR`/`BENCH_ROOT`，agent 输出先写临时目录再拷回；但它不承诺 OS 级读隔离（`workspace-write` 限制写，不保证读；`$CODEX_HOME/auth.json` 仍可被同用户进程读取）。对不可信 agent，用容器/独立用户/只读挂载隔离 workspace。
+> **读隔离边界**：参考 Codex runner 用 `env -i` 只传最小环境、移除 `TASK_DIR`/`BENCH_ROOT`，agent 输出先写临时目录再拷回；但它不承诺 OS 级读隔离（`workspace-write` 限制写，不保证读；`$CODEX_HOME/auth.json` 仍可被同用户进程读取）。需要 OS 级隔离时用 `container-codex`（Docker，只挂 workspace/out/auth 副本）；容器仍不隔离 auth 副本与网络，对不可信 agent 需专用低权限账号与 egress 策略。
 
 runner 契约（`docs/runner-contract.md` 写死）：
 
@@ -276,7 +276,7 @@ runner 契约（`docs/runner-contract.md` 写死）：
 | 输出 | `RUN_DIR/agent.jsonl`、`agent.stdout`、`agent.stderr`；可选 `model.txt` |
 | 完成判定 | 退出 0 仅当 agent 完整跑完一轮；非 0 一律不评分 |
 | 禁区 | 不读 `private/`；不修改工作区外的路径；不联网抓题（模型端点除外） |
-| 参考实现 | `codex.sh`：fresh `CODEX_HOME`、`--ignore-user-config --ignore-rules`、`web_search=disabled`、auth 副本轮换、Windows 沙箱 |
+| 参考实现 | `codex.sh`：fresh `CODEX_HOME`、`--ignore-user-config --ignore-rules`、`web_search=disabled`、auth 副本轮换、Windows 沙箱；`container-codex.sh`：Docker 文件系统隔离 |
 
 `run.json`（`collect_runs.py` 的唯一入口）：
 

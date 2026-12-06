@@ -57,6 +57,22 @@ runner 必须写：
 - 成功后把较新的 auth 副本同步回真实 `CODEX_HOME`，避免 refresh token 轮换后下一次失败。
 - Windows 上额外加 `-c 'windows.sandbox="unelevated"'`（best-effort）。
 
+## 容器版：`runners/container-codex.sh`
+
+给不可信 agent 的 OS 级文件系统边界：
+
+```bash
+bash docker/codex/build.sh          # 构建 agent-traj-bench-codex:latest
+BENCH_RUNNER=container-codex bash scripts/run_task.sh <task> run-01
+```
+
+- 只挂 `workspace`（rw）、本次输出（rw）、auth 副本（rw）；不挂宿主 home、题包 `private/`、`batch/runs/`。
+- `--read-only` 根、`/tmp` tmpfs、宿主 UID/GID、`--cap-drop ALL`、`no-new-privileges`。
+- Codex 内层 sandbox 用 `danger-full-access`（Docker 内 bwrap 无用户命名空间权限）；**容器本身是边界**。
+- 默认不同步 auth；`BENCH_SYNC_AUTH=1` 只对可信 agent 使用。
+- **残余**：auth 副本对容器内 agent 可读；容器默认有网络。对不可信 agent 请用专用低权限 Codex 账号，并在宿主机做 egress 白名单/代理注入（v1 未内置）。
+- 没有 Docker 时 runner 明确退出 2；`BENCH_CONTAINER_DRY_RUN=1` 可只打印参数做静态检查。
+
 ## 测试用：`runners/noop.sh`
 
 不调用模型，只写一条 `turn.completed` 与空的 stdout/stderr。它不改工作区，所以 verifier 通常判红；用于验证编排链路，不用于评分。
