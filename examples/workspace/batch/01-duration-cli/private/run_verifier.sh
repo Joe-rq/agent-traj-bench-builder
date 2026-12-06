@@ -12,6 +12,13 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 cp -R "$WS/." "$TMP/"
 
+# agent 可能在运行后把 tests/ 换成指向宿主目录的软链；评分前先拒绝整个工作区里的软链，
+# 否则后续 rm -rf "$TMP/tests/..." 会沿父目录软链删到宿主文件。
+if find "$TMP" -type l -print -quit | grep -q .; then
+  echo "workspace contains symlinks; refusing to score" >&2
+  exit 2
+fi
+
 check_expect() {
   "$PY" - "$META" "$1" "$2" <<'PY'
 import json

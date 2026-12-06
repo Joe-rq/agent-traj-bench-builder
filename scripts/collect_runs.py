@@ -114,6 +114,7 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
     out, files, rel, body = [], [], None, []
     old_missing = new_missing = False
     in_hunk = False
+    changed = 0
 
     def flush():
         nonlocal old_missing, new_missing
@@ -157,6 +158,12 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
                     rel = line.split()[-1].split("/workspace/", 1)[1]
                 except IndexError:
                     rel = None
+            if rel is not None:
+                rel = rel.strip()
+                if rel.startswith('"'):
+                    rel = rel[1:]
+                if rel.endswith('"'):
+                    rel = rel[:-1]
             body = []
         elif line.startswith("Only in "):
             continue
@@ -164,18 +171,21 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
             in_hunk = True
             body.append(line)
         elif line.startswith("--- ") and not in_hunk:
-            old_missing = bool(re.search(r"(1969|1970)-", line))
+            stamp = line.split("\t", 1)[1] if "\t" in line else ""
+            old_missing = stamp.startswith("1969-") or stamp.startswith("1970-")
         elif line.startswith("+++ ") and not in_hunk:
-            new_missing = bool(re.search(r"(1969|1970)-", line))
+            stamp = line.split("\t", 1)[1] if "\t" in line else ""
+            new_missing = stamp.startswith("1969-") or stamp.startswith("1970-")
         elif rel is not None:
             body.append(line)
+            if in_hunk and line[:1] in ("+", "-"):
+                changed += 1
     flush()
     if not files:
         return [], 0, None
     dst.parent.mkdir(parents=True, exist_ok=True)
     with dst.open("w", encoding="utf-8", newline="\n") as fh:
         fh.write("".join(out))
-    changed = sum(1 for x in out if x[:1] in "+-" and x[:2] not in ("++", "--", "+-", "-+"))
     return files, changed, dst
 
 
@@ -184,17 +194,15 @@ def bash_bin() -> str:
 
 
 def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None):
-    """Applies the agent patch to a pristine copy of public and reruns the verifier."""
+    """Reproduce the run on a pristine copy: setup → agent patch → verifier.
+
+    Returns ("pass" | "fail" | "error", hidden, regression). "error" means the
+    re-verification environment failed/timed out and must not be treated as a
+    test failure.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         ws = pathlib.Path(tmp) / "workspace"
         shutil.copytree(task_dir / "public", ws)
-        if patch is not None:
-            applied = subprocess.run(
-                ["git", "apply", "-p1", str(patch)], cwd=ws,
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-            )
-            if applied.returncode != 0:
-                raise SystemExit(f"{patch.name}: 打不上 pristine public：{applied.stderr.strip()}")
         # 本脚本常由 `uv run` 启动；父进程的 UV=<二进制路径> 要保留给嵌套 uv，
         # 只去掉会让嵌套 uv 冲突的环境标记（与私有流水线的 collect_validation 一致）。
         env = {
@@ -217,9 +225,16 @@ def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None):
                     timeout=900,
                 )
             except subprocess.TimeoutExpired:
-                return False, "setup timeout in re-verification", None
+                return "error", "setup timeout in re-verification", None
             if setup_run.returncode != 0:
-                return False, f"setup failed in re-verification (rc={setup_run.returncode})", None
+                return "error", f"setup failed in re-verification (rc={setup_run.returncode})", None
+        if patch is not None:
+            applied = subprocess.run(
+                ["git", "apply", "-p1", str(patch)], cwd=ws,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if applied.returncode != 0:
+                raise SystemExit(f"{patch.name}: 打不上 pristine public：{applied.stderr.strip()}")
         try:
             verifier = subprocess.run(
                 [bash_bin(), (task_dir / "private" / "run_verifier.sh").as_posix(), ws.as_posix()],
@@ -227,10 +242,12 @@ def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None):
                 timeout=900,
             )
         except subprocess.TimeoutExpired:
-            return False, "verifier timeout in re-verification", None
+            return "error", "verifier timeout in re-verification", None
+        if verifier.returncode in (2, 3, 124):
+            return "error", f"verifier rc={verifier.returncode} in re-verification", None
         log_ok, hidden, regression = judge(verifier.stdout + verifier.stderr)
-        # 退出码是评分器的最终判据；摘要只用于展示，不能把数量不符/环境错误覆盖成 pass。
-        return (verifier.returncode == 0 and log_ok), hidden, regression
+        status = "pass" if verifier.returncode == 0 and log_ok else "fail"
+        return status, hidden, regression
 
 
 def usage_of(run_dir: pathlib.Path) -> dict:
@@ -323,7 +340,12 @@ def collect(cfg: _config.Config):
         files, changed, patch = convert_patch(
             run_dir / "changes.diff", patch_path, data.get("workspace_root")
         )
-        check_ok, check_hidden, check_regression = check_patch(task_dir, patch)
+        check_status, check_hidden, check_regression = check_patch(task_dir, patch)
+        if check_status == "error":
+            raise SystemExit(
+                f"{task} {run}: 补丁重验环境失败/超时（{check_hidden}）；不写 results.json"
+            )
+        check_ok = check_status == "pass"
         if check_ok != ok:
             raise SystemExit(
                 f"{task} {run}: 补丁重验与实跑结论不一致"

@@ -329,6 +329,7 @@ class ReviewFixesTest(unittest.TestCase):
             changes.write_text(diff.stdout, encoding="utf-8")
             files, changed, patch = collect_runs.convert_patch(changes, root / "out.patch", str(b))
             self.assertEqual(files, ["f.txt"])
+            self.assertEqual(changed, 2)
             target = root / "target"
             shutil.copytree(a, target)
             applied = helpers.run(["git", "apply", "-p1", str(patch)], cwd=target)
@@ -410,6 +411,143 @@ class ReviewFixesTest(unittest.TestCase):
             out_patches = ws / "release" / "validation" / "patches"
             self.assertTrue((out_patches / "01-duration-cli.run-a.patch").is_file())
             self.assertFalse((out_patches / "02-duration-cli-copy.run-b.patch").exists())
+
+    @unittest.skipIf(os.name == "nt", "Windows 创建符号链接需要额外权限")
+    def test_verifier_refuses_symlink_escape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            task = helpers.copy_example_task(root)
+            ws = root / "ws"
+            shutil.copytree(task / "public", ws)
+            victim = root / "victim"
+            victim.mkdir()
+            (victim / "keep.txt").write_text("keep", encoding="utf-8")
+            shutil.rmtree(ws / "tests")
+            os.symlink(victim, ws / "tests")
+            result = helpers.run(["bash", str(task / "private" / "run_verifier.sh"), str(ws)])
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertTrue((victim / "keep.txt").exists())
+
+    def test_check_leaks_rejects_private_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = helpers.copy_example_task(pathlib.Path(tmp))
+            os.symlink("oracle.patch", task / "private" / "notes")
+            result = helpers.python("check_leaks.py", str(task))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("private/notes", result.stdout + result.stderr)
+
+    def test_shell_entry_rejects_empty_workspace(self):
+        result = helpers.bash("selfcheck.sh", "--workspace", "")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        result = helpers.bash("run_task.sh", "--workspace", "", "01-duration-cli", "run-x")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_build_release_requires_one_record_matching_both(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            meta_path = ws / "batch" / "01-duration-cli" / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["release"]["allow_unvalidated"] = False
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            validation = ws / "validation"
+            validation.mkdir()
+            (validation / "results.json").write_text(json.dumps({
+                "runs": [
+                    {"task": "01-duration-cli", "run": "r1", "fingerprint": "fp", "setup_sha256": "bad", "result": "pass"},
+                    {"task": "01-duration-cli", "run": "r2", "fingerprint": "bad", "setup_sha256": "setup", "result": "pass"},
+                ],
+                "held": [],
+                "incomplete": [],
+            }), encoding="utf-8")
+            result = helpers.python("build_release.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("同时匹配", result.stderr)
+
+    def test_build_release_task_preserves_other_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            other = ws / "release" / "tasks" / "other"
+            other.mkdir(parents=True)
+            (other / "x").write_text("x", encoding="utf-8")
+            result = helpers.python(
+                "build_release.py", "--workspace", str(ws), "--task", "01-duration-cli"
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(other.exists())
+            self.assertTrue((ws / "release" / "tasks" / "01-duration-cli").is_dir())
+
+    def test_build_release_selfcheck_rejects_dropped_product_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            meta_path = ws / "batch" / "01-duration-cli" / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["release"]["allow_unvalidated"] = True
+            meta["release"]["keep"] = ["tests", "README.md", "LICENSE"]
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            result = helpers.python("build_release.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("selfcheck", result.stdout + result.stderr)
+
+    def test_build_dataset_rejects_patch_outside_patches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            task_out = ws / "release" / "tasks" / "01-duration-cli"
+            shutil.copytree(ws / "batch" / "01-duration-cli", task_out)
+            validation = ws / "release" / "validation"
+            validation.mkdir(parents=True)
+            (validation / "results.json").write_text(json.dumps({
+                "runs": [{"task": "01-duration-cli", "run": "r1", "agent_patch": "README.md"}],
+                "metrics": {"by_task": {}},
+            }), encoding="utf-8")
+            result = helpers.python("build_dataset.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("越出", result.stderr)
+
+    def test_convert_patch_quoted_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            changes = root / "changes.diff"
+            changes.write_text(
+                'diff -ruN "/p/a b.py" "/w/a b.py"\n'
+                '--- "/p/a b.py"\t2026-01-01 00:00:00.000000000 +0000\n'
+                '+++ "/w/a b.py"\t2026-01-01 00:00:00.000000000 +0000\n'
+                "@@ -1 +1 @@\n-x\n+y\n",
+                encoding="utf-8",
+            )
+            files, changed, patch = collect_runs.convert_patch(changes, root / "out.patch", "/w")
+            self.assertEqual(files, ["a b.py"])
+            self.assertEqual(changed, 2)
+            target = root / "target"
+            target.mkdir()
+            (target / "a b.py").write_text("x\n", encoding="utf-8")
+            applied = helpers.run(["git", "apply", "-p1", str(patch)], cwd=target)
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertEqual((target / "a b.py").read_text(encoding="utf-8"), "y\n")
+
+    def test_convert_patch_deletes_file_named_1970(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            (a / "notes-1970-x").write_text("old", encoding="utf-8")
+            diff = helpers.run(["diff", "-ruN", str(a), str(b)])
+            changes = root / "changes.diff"
+            changes.write_text(diff.stdout, encoding="utf-8")
+            files, changed, patch = collect_runs.convert_patch(changes, root / "out.patch", str(b))
+            self.assertEqual(files, ["notes-1970-x"])
+            target = root / "target"
+            shutil.copytree(a, target)
+            applied = helpers.run(["git", "apply", "-p1", str(patch)], cwd=target)
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertFalse((target / "notes-1970-x").exists())
+
+    def test_scan_release_json_escape_is_not_email(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "x.json"
+            p.write_text(json.dumps({"s": "x" + "\n" + "@real.decorator"}), encoding="utf-8")
+            result = helpers.python("scan_release.py", tmp)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_build_release_rejects_empty_keep(self):
         with tempfile.TemporaryDirectory() as tmp:

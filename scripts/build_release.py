@@ -23,11 +23,13 @@ import subprocess
 import sys
 
 import _config
+from collect_runs import PASS_MIN, REPEAT_MIN
 from collect_runs import metrics as compute_metrics
 from collect_runs import setup_sha256
 from task_fingerprint import COVERS, fingerprint
 
 TOOLS = pathlib.Path(__file__).resolve().parent
+BASH = shutil.which("bash") or "bash"
 IGNORE = shutil.ignore_patterns(
     ".git", "__pycache__", "*.pyc", ".venv", "node_modules",
     ".pytest_cache", ".mypy_cache", ".DS_Store",
@@ -45,6 +47,8 @@ def check_task_links(task_dir: pathlib.Path):
     """Refuse any symlink or hard link in public/ or private/ before dereferencing copies."""
     for name in ("public", "private"):
         root = task_dir / name
+        if root.is_symlink():
+            raise SystemExit(f"{task_dir.name}: 禁止软链 {name}/ 本身")
         if not root.is_dir():
             continue
         for path in root.rglob("*"):
@@ -172,6 +176,33 @@ def build_task(task_dir: pathlib.Path, tasks_root: pathlib.Path) -> bool:
         meta_out["fingerprint"]["value"] = fingerprint(tmp)
         out_meta.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+        # 裁剪后的题包必须自己可评分：在临时工作区跑一遍完整 selfcheck。
+        check_ws = tasks_root / f".selfcheck-{task_dir.name}-{os.getpid()}"
+        if check_ws.exists():
+            shutil.rmtree(check_ws)
+        try:
+            (check_ws / "batch").mkdir(parents=True)
+            (check_ws / "bench.toml").write_text(
+                '[workspace]\nbatch = "batch"\n', encoding="utf-8"
+            )
+            shutil.copytree(tmp, check_ws / "batch" / task_dir.name, ignore=IGNORE)
+            checked = subprocess.run(
+                [BASH, str(TOOLS / "selfcheck.sh"), "--workspace", str(check_ws),
+                 "--task", task_dir.name],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=1800,
+            )
+            if checked.returncode != 0:
+                raise SystemExit(
+                    f"{task_dir.name}: 裁剪后的发布包 selfcheck 未通过；"
+                    "release.keep 可能裁掉了产品代码/测试。\n"
+                    f"{checked.stdout}{checked.stderr}"
+                )
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"{task_dir.name}: 发布包 selfcheck 超时")
+        finally:
+            shutil.rmtree(check_ws, ignore_errors=True)
+
         if final.exists():
             shutil.rmtree(final)
         os.replace(tmp, final)
@@ -181,7 +212,7 @@ def build_task(task_dir: pathlib.Path, tasks_root: pathlib.Path) -> bool:
 
     files = sum(1 for p in final.rglob("*") if p.is_file())
     size = sum(p.stat().st_size for p in final.rglob("*") if p.is_file())
-    print(f"{task_dir.name}: {files} 个文件, {size / 1024:.0f} KB -> {final}")
+    print(f"{task_dir.name}: {files} 个文件, {size / 1024:.0f} KB")
     return True
 
 
@@ -218,10 +249,27 @@ def copy_validation(cfg: _config.Config, out_root: pathlib.Path, built: set[str]
                 shutil.copy2(path, dst / "patches" / path.name)
 
 
+def swap_dir(src: pathlib.Path, dst: pathlib.Path):
+    """Replace dst with src; restore the old dst if the swap fails."""
+    backup = dst.with_name(dst.name + f".old-{os.getpid()}")
+    if backup.exists():
+        shutil.rmtree(backup)
+    if dst.exists():
+        os.replace(dst, backup)
+    try:
+        os.replace(src, dst)
+    except BaseException:
+        if backup.exists() and not dst.exists():
+            os.replace(backup, dst)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成本地发布包")
     _config.add_workspace_arg(parser)
-    parser.add_argument("--task", help="只构建一道题")
+    parser.add_argument("--task", help="只构建一道题（不动 validation/dataset，也不清理其他题）")
     parser.add_argument("--allow-held", action="store_true", help="显式允许 held 题打包（仅调试用）")
     parser.add_argument("--allow-unvalidated", action="store_true", help="允许没有当前验证结果的题打包（仅调试用）")
     args = parser.parse_args(argv)
@@ -247,63 +295,87 @@ def main(argv: list[str] | None = None) -> int:
             f"{', '.join(blocked)}: 收集结果为 held；修复后重跑，或显式 --allow-held"
         )
 
+    full = args.task is None
+    staging = out_root / f".staging-{os.getpid()}" if full else None
+    staging_tasks = (staging / "tasks") if staging is not None else (out_root / "tasks")
+    if staging is not None:
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(parents=True)
+
     built: set[str] = set()
-    for task_dir in tasks:
-        name = task_dir.name
-        meta_path = task_dir / "meta.json"
-        if not meta_path.is_file():
-            continue
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        release = meta.get("release") or {}
-        if release.get("enabled") is False or meta.get("status") == "held":
-            # 不发布的题不要求验证结果；build_task 会跳过并清理旧副本。
-            if build_task(task_dir, out_root / "tasks"):
+    try:
+        for task_dir in tasks:
+            name = task_dir.name
+            meta_path = task_dir / "meta.json"
+            if not meta_path.is_file():
+                continue
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            release = meta.get("release") or {}
+            if release.get("enabled") is False or meta.get("status") == "held":
+                # 不发布的题不要求验证结果；build_task 会跳过。
+                if build_task(task_dir, staging_tasks):
+                    built.add(name)
+                elif not full:
+                    stale = staging_tasks / name
+                    if stale.exists():
+                        shutil.rmtree(stale)
+                continue
+            allow_unvalidated = args.allow_unvalidated or bool(release.get("allow_unvalidated"))
+            if not allow_unvalidated:
+                if results is None:
+                    raise SystemExit(
+                        f"{name}: 缺 validation/results.json；先跑 collect_runs，"
+                        "或显式 --allow-unvalidated（仅调试）"
+                    )
+                current_fp = fingerprint(task_dir)
+                current_setup = setup_sha256(task_dir)
+                valid = [
+                    r for r in runs
+                    if r.get("task") == name
+                    and r.get("fingerprint") == current_fp
+                    and (r.get("setup_sha256") or "") == current_setup
+                ]
+                if not valid:
+                    raise SystemExit(
+                        f"{name}: 没有同时匹配当前指纹与 setup 的验证记录（已过期或缺失）；重新 collect"
+                    )
+                attempts = len(valid)
+                passes = sum(1 for r in valid if r.get("result") == "pass")
+                if attempts < REPEAT_MIN:
+                    raise SystemExit(
+                        f"{name}: 有效实跑 {attempts} 次，少于 {REPEAT_MIN} 次；"
+                        "补齐后重跑，或显式 --allow-unvalidated（仅调试）"
+                    )
+                if passes < PASS_MIN:
+                    raise SystemExit(
+                        f"{name}: 有效实跑 {attempts} 次、通过 {passes} 次（held）；修复后重跑"
+                    )
+            elif name in incomplete:
+                print(f"⚠️ {name}: 收集结果为 incomplete（少于 2 次已评分实跑）")
+            if build_task(task_dir, staging_tasks):
                 built.add(name)
-            elif args.task:
-                stale = out_root / "tasks" / name
+            elif not full:
+                stale = staging_tasks / name
                 if stale.exists():
                     shutil.rmtree(stale)
-            continue
-        allow_unvalidated = args.allow_unvalidated or bool(release.get("allow_unvalidated"))
-        if name in incomplete and not allow_unvalidated:
-            raise SystemExit(
-                f"{name}: 收集结果为 incomplete（少于 2 次已评分实跑）；"
-                "补齐后重跑，或显式 --allow-unvalidated（仅调试）"
-            )
-        if not allow_unvalidated:
-            if results is None:
-                raise SystemExit(
-                    f"{name}: 缺 validation/results.json；先跑 collect_runs，"
-                    "或显式 --allow-unvalidated（仅调试）"
-                )
-            task_runs = [r for r in runs if r.get("task") == name]
-            if not task_runs:
-                raise SystemExit(f"{name}: 没有已评分实跑记录；先跑 collect_runs")
-            current_fp = fingerprint(task_dir)
-            current_setup = setup_sha256(task_dir)
-            if not any(r.get("fingerprint") == current_fp for r in task_runs):
-                raise SystemExit(f"{name}: 验证结果与当前题目指纹不符（已过期）；重新 collect")
-            if not any((r.get("setup_sha256") or "") == current_setup for r in task_runs):
-                raise SystemExit(f"{name}: 验证结果的 setup_sha256 与当前不符（已过期）；重新 collect")
-        if name in incomplete:
-            print(f"⚠️ {name}: 收集结果为 incomplete（少于 2 次已评分实跑）")
-        if build_task(task_dir, out_root / "tasks"):
-            built.add(name)
-        elif args.task:
-            stale = out_root / "tasks" / name
-            if stale.exists():
-                shutil.rmtree(stale)
 
-    # 成功构建后再清理 stale，避免构建失败时先毁掉旧发布包。
-    tasks_root = out_root / "tasks"
-    if tasks_root.is_dir():
-        for existing in sorted(tasks_root.iterdir()):
-            if existing.is_dir() and existing.name not in built:
-                shutil.rmtree(existing)
-    copy_validation(cfg, out_root, built)
-    dataset = out_root / "dataset"
-    if dataset.exists():
-        shutil.rmtree(dataset)
+        if full:
+            copy_validation(cfg, staging, built)
+            swap_dir(staging_tasks, out_root / "tasks")
+            val_src = staging / "validation"
+            val_dst = out_root / "validation"
+            if val_src.exists():
+                swap_dir(val_src, val_dst)
+            elif val_dst.exists():
+                shutil.rmtree(val_dst)
+            dataset = out_root / "dataset"
+            if dataset.exists():
+                shutil.rmtree(dataset)
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+
     if not built:
         print("没有可打包的题。")
     return 0

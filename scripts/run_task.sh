@@ -12,9 +12,10 @@ PY="${PYTHON:-python3}"
 command -v "$PY" >/dev/null 2>&1 || PY=python
 
 BENCH="${BENCH_ROOT:-}"
+WORKSPACE_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --workspace) BENCH="$2"; shift 2 ;;
+    --workspace) BENCH="$2"; WORKSPACE_SET=1; shift 2 ;;
     -h|--help)
       sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -22,6 +23,11 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+
+if [ "$WORKSPACE_SET" -eq 1 ] && [ -z "$BENCH" ]; then
+  echo "--workspace 不能为空。" >&2
+  exit 2
+fi
 
 if [ -n "$BENCH" ]; then
   BENCH="$(cd "$BENCH" && pwd)"
@@ -155,9 +161,10 @@ ACTUAL_MODEL="$MODEL"
 FINISHED=""
 
 # 1) 任务级环境准备
+SETUP_TIMEOUT="${SETUP_TIMEOUT:-900}"
 if [ -f "$DIR/private/setup.sh" ]; then
   ( cd "$WS" && TASK_DIR="$DIR" WORKSPACE="$WS" PYTHON="$PY" UV="${UV:-uv}" \
-      bash "$DIR/private/setup.sh" ) > "$OUT/setup.log" 2>&1
+      "$PY" "$TOOLS/run_with_timeout.py" "$SETUP_TIMEOUT" bash "$DIR/private/setup.sh" ) > "$OUT/setup.log" 2>&1
   SETUP_RC=$?
   echo "setup rc=$SETUP_RC"
   tail -5 "$OUT/setup.log" | sed 's/^/  /'
@@ -212,12 +219,7 @@ fi
 
 # 3) 评分
 VERIFIER_TIMEOUT="${VERIFIER_TIMEOUT:-900}"
-TIMEOUT_BIN="$(command -v timeout || command -v gtimeout || true)"
-if [ -n "$TIMEOUT_BIN" ]; then
-  "$TIMEOUT_BIN" "$VERIFIER_TIMEOUT" bash "$DIR/private/run_verifier.sh" "$WS" > "$OUT/verifier.log" 2>&1
-else
-  bash "$DIR/private/run_verifier.sh" "$WS" > "$OUT/verifier.log" 2>&1
-fi
+"$PY" "$TOOLS/run_with_timeout.py" "$VERIFIER_TIMEOUT" bash "$DIR/private/run_verifier.sh" "$WS" > "$OUT/verifier.log" 2>&1
 VERIFIER_RC=$?
 if [ "$VERIFIER_RC" -eq 0 ]; then VERIFIER_PASS="true"; else VERIFIER_PASS="false"; fi
 echo "verifier rc=$VERIFIER_RC"

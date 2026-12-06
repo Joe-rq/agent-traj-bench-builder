@@ -53,22 +53,26 @@ def files_under(path: pathlib.Path):
 
 
 def fragments(p: pathlib.Path, text: str):
-    """先扫原始文本，再扫 JSON/JSONL 解码后的字符串；两种编码都覆盖。"""
-    yield from text.splitlines()
+    """JSON/JSONL 解码后扫描；object_pairs_hook 保留重复 key，其它文件按原文扫描。"""
     suffix = p.suffix.lower()
     if suffix == ".json":
         try:
-            obj = json.loads(text)
+            obj = json.loads(text, object_pairs_hook=lambda pairs: pairs)
         except ValueError:
+            yield from text.splitlines()
             return
         yield from strings_in(obj)
-    elif suffix == ".jsonl":
+        return
+    if suffix == ".jsonl":
         for line in text.splitlines():
             try:
-                obj = json.loads(line)
+                obj = json.loads(line, object_pairs_hook=lambda pairs: pairs)
             except ValueError:
+                yield line
                 continue
             yield from strings_in(obj)
+        return
+    yield from text.splitlines()
 
 
 def strings_in(obj):
@@ -80,7 +84,7 @@ def strings_in(obj):
         elif isinstance(value, dict):
             stack.extend(value.keys())
             stack.extend(value.values())
-        elif isinstance(value, list):
+        elif isinstance(value, (list, tuple)):
             stack.extend(value)
 
 
@@ -94,10 +98,13 @@ def scan(paths: list[pathlib.Path]) -> int:
         for p in files_under(path):
             try:
                 text = p.read_text(encoding="utf-8")
-            except (UnicodeDecodeError, OSError):
+            except UnicodeDecodeError:
                 skipped += 1
                 print(f"skipped (not UTF-8 text): {p}")
                 continue
+            except OSError as exc:
+                print(f"cannot read {p}: {exc}", file=sys.stderr)
+                return 2
             scanned += 1
             for no, line in enumerate(fragments(p, text), 1):
                 for name, rule in RULES.items():

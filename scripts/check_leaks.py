@@ -35,7 +35,12 @@ def main(argv: list[str]) -> int:
         return 2
 
     errors, warnings = [], []
-    for path in sorted(public.rglob("*")):
+    if public.is_symlink():
+        errors.append(f"禁止软链: {public} 本身是软链")
+        public_files = []
+    else:
+        public_files = sorted(public.rglob("*"))
+    for path in public_files:
         rel = path.relative_to(public)
         if any(part in FORBIDDEN_DIRS for part in rel.parts):
             errors.append(f"禁止的目录/路径: public/{rel}")
@@ -62,6 +67,17 @@ def main(argv: list[str]) -> int:
         hits = [m for m in TEXT_MARKERS if m in text]
         if hits:
             warnings.append(f"文本含可疑词 {hits}: public/{rel}")
+
+    private = task / "private"
+    if private.is_symlink():
+        errors.append(f"禁止软链: {private} 本身是软链")
+    elif private.is_dir():
+        for path in sorted(private.rglob("*")):
+            rel = path.relative_to(private)
+            if path.is_symlink():
+                errors.append(f"禁止软链: private/{rel} -> {path.resolve()}")
+            elif path.is_file() and path.stat().st_nlink > 1:
+                errors.append(f"禁止硬链（nlink>1）: private/{rel}")
 
     for line in warnings:
         print(f"⚠️  {line}")

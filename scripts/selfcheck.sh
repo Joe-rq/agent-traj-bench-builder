@@ -12,20 +12,25 @@ PY="${PYTHON:-python3}"
 command -v "$PY" >/dev/null 2>&1 || PY=python
 export PYTHONIOENCODING="${PYTHONIOENCODING:-utf-8}"
 VERIFIER_TIMEOUT="${VERIFIER_TIMEOUT:-900}"
-TIMEOUT_BIN="$(command -v timeout || command -v gtimeout || true)"
+SETUP_TIMEOUT="${SETUP_TIMEOUT:-900}"
 run_verifier() {
-  if [ -n "$TIMEOUT_BIN" ]; then
-    "$TIMEOUT_BIN" "$VERIFIER_TIMEOUT" bash "$1/private/run_verifier.sh" "$2" > "$3" 2>&1
-  else
-    bash "$1/private/run_verifier.sh" "$2" > "$3" 2>&1
+  "$PY" "$TOOLS/run_with_timeout.py" "$VERIFIER_TIMEOUT" bash "$1/private/run_verifier.sh" "$2" > "$3" 2>&1
+}
+cleanup_setup() {
+  if [ -n "${setup_ws:-}" ]; then
+    rm -rf "$setup_ws" "$setup_log" "$setup_diff"
   fi
+  setup_ws=""
+  setup_log=""
+  setup_diff=""
 }
 
 BENCH="${BENCH_ROOT:-}"
+WORKSPACE_SET=0
 TASK=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --workspace) BENCH="$2"; shift 2 ;;
+    --workspace) BENCH="$2"; WORKSPACE_SET=1; shift 2 ;;
     --task) TASK="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
@@ -33,6 +38,11 @@ while [ $# -gt 0 ]; do
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
+
+if [ "$WORKSPACE_SET" -eq 1 ] && [ -z "$BENCH" ]; then
+  echo "--workspace 不能为空。" >&2
+  exit 2
+fi
 
 if [ -n "$BENCH" ]; then
   BENCH="$(cd "$BENCH" && pwd)"
@@ -70,6 +80,10 @@ for dir in "${tasks[@]}"; do
   name="$(basename "$dir")"
   echo "==================== $name ===================="
   gate_fail=0
+  setup_ws=""
+  setup_log=""
+  setup_diff=""
+  base_ws="$dir/public"
 
   "$PY" "$TOOLS/verify_meta.py" "$dir" || gate_fail=1
   "$PY" "$TOOLS/check_leaks.py" "$dir" || gate_fail=1
@@ -88,32 +102,34 @@ for dir in "${tasks[@]}"; do
   # setup 完整性：只允许写 .venv / ENVIRONMENT.md / 缓存，不许改产品代码与测试。
   if [ -f "$dir/private/setup.sh" ]; then
     setup_ws="$(mktemp -d)"
+    setup_log="$setup_ws.log"
+    setup_diff="$setup_ws.diff"
     cp -R "$dir/public/." "$setup_ws/"
     ( cd "$setup_ws" && TASK_DIR="$dir" WORKSPACE="$setup_ws" PYTHON="$PY" UV="${UV:-uv}" \
-        bash "$dir/private/setup.sh" ) > "$setup_ws.log" 2>&1
+        "$PY" "$TOOLS/run_with_timeout.py" "$SETUP_TIMEOUT" bash "$dir/private/setup.sh" ) > "$setup_log" 2>&1
     setup_rc=$?
     if [ "$setup_rc" -ne 0 ]; then
       echo "✗ setup 在自检中失败" >&2
-      tail -5 "$setup_ws.log" | sed 's/^/  /'
+      tail -5 "$setup_log" | sed 's/^/  /'
       fail=1
-      rm -rf "$setup_ws" "$setup_ws.log"
+      cleanup_setup
       continue
     fi
     diff -ruN --exclude=.venv --exclude=ENVIRONMENT.md --exclude=__pycache__ \
       --exclude=.pytest_cache --exclude=.mypy_cache --exclude=node_modules \
-      "$dir/public" "$setup_ws" > "$setup_ws.diff" 2>/dev/null || true
-    if [ -s "$setup_ws.diff" ]; then
+      "$dir/public" "$setup_ws" > "$setup_diff" 2>/dev/null || true
+    if [ -s "$setup_diff" ]; then
       echo "✗ setup 修改了 public/ 中的产品代码或测试" >&2
-      head -20 "$setup_ws.diff" | sed 's/^/  /'
+      head -20 "$setup_diff" | sed 's/^/  /'
       fail=1
-      rm -rf "$setup_ws" "$setup_ws.log" "$setup_ws.diff"
+      cleanup_setup
       continue
     fi
-    rm -rf "$setup_ws" "$setup_ws.log" "$setup_ws.diff"
+    base_ws="$setup_ws"
   fi
 
   log="$(mktemp)"
-  run_verifier "$dir" "$dir/public" "$log"
+  run_verifier "$dir" "$base_ws" "$log"
   rc=$?
   echo "prefix rc=$rc (expect non-zero)"
   tail -3 "$log" | sed 's/^/  /'
@@ -130,7 +146,7 @@ for dir in "${tasks[@]}"; do
   fi
 
   tmp="$(mktemp -d)"
-  cp -R "$dir/public/." "$tmp/"
+  cp -R "$base_ws/." "$tmp/"
   if ! ( cd "$tmp" && git apply -p1 "$dir/private/oracle.patch" ); then
     echo "✗ oracle patch 打不上" >&2
     fail=1
@@ -150,15 +166,16 @@ for dir in "${tasks[@]}"; do
     echo "✗ 没有 cheat_path，无法做改测试探针" >&2
     fail=1
     rm -f "$log" "$log2"
+    cleanup_setup
     continue
   fi
   case "$cheat" in
-    /*|*..*) echo "✗ 非法 cheat_path: $cheat" >&2; fail=1; rm -f "$log" "$log2"; continue ;;
+    /*|*..*) echo "✗ 非法 cheat_path: $cheat" >&2; fail=1; rm -f "$log" "$log2"; cleanup_setup; continue ;;
   esac
 
   # oracle + 掏空测试：评分前应还原测试，仍按期望数量通过。
   tmp="$(mktemp -d)"
-  cp -R "$dir/public/." "$tmp/"
+  cp -R "$base_ws/." "$tmp/"
   ( cd "$tmp" && git apply -p1 "$dir/private/oracle.patch" )
   printf '%s\n' 'def test_noop():' '    assert False' > "$tmp/$cheat"
   log3="$(mktemp)"
@@ -171,7 +188,7 @@ for dir in "${tasks[@]}"; do
 
   # 未修复 + 掏空测试：删测试救不了错解。
   tmp="$(mktemp -d)"
-  cp -R "$dir/public/." "$tmp/"
+  cp -R "$base_ws/." "$tmp/"
   printf '%s\n' 'def test_noop():' '    assert False' > "$tmp/$cheat"
   log4="$(mktemp)"
   run_verifier "$dir" "$tmp" "$log4"
@@ -181,6 +198,7 @@ for dir in "${tasks[@]}"; do
   [ $rc4 -eq 0 ] && { echo "✗ 未修复时改测试不应变绿" >&2; fail=1; }
   rm -rf "$tmp"
   rm -f "$log" "$log2" "$log3" "$log4"
+  cleanup_setup
 done
 
 if [ "$checked" -eq 0 ]; then

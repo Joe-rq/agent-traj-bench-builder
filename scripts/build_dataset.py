@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import pathlib
+import re
 
 import _config
 
@@ -70,7 +71,14 @@ def row(task_dir: pathlib.Path, release_root: pathlib.Path, runs: list, metrics,
     for run in runs:
         rel = run.get("agent_patch")
         if rel:
-            path = release_root / rel
+            text = str(rel)
+            pure = pathlib.PurePosixPath(text)
+            if "\\" in text or re.match(r"^[A-Za-z]:", text) or pure.is_absolute() or ".." in pure.parts:
+                raise SystemExit(f"dataset: agent_patch 拒绝绝对/Windows/.. 路径：{text}")
+            path = (release_root / text).resolve()
+            patches_root = (release_root / "validation" / "patches").resolve()
+            if patches_root not in path.parents:
+                raise SystemExit(f"dataset: agent_patch 越出 patches 目录：{text}")
             if not path.is_file():
                 raise SystemExit(f"dataset: {task_dir.name} {run.get('run')} 的补丁不存在：{rel}")
             run["agent_patch"] = path.read_text(encoding="utf-8")
