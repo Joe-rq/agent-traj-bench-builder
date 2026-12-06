@@ -54,9 +54,16 @@ def row(task_dir: pathlib.Path, release_root: pathlib.Path, runs: list, metrics,
         "assertion_map": meta.get("assertion_map", []),
         "assertion_default": meta.get("assertion_default"),
         "verifier_expect": meta.get("verifier", {}).get("expect"),
+        "verifier_test_paths": meta.get("verifier", {}).get("test_paths", []),
+        "verifier_cheat_path": meta.get("verifier", {}).get("cheat_path"),
         "evaluation": meta.get("evaluation"),
         "pass_criteria": meta.get("verifier", {}).get("pass_criteria", ""),
         "baseline": meta.get("baseline", {}),
+        "setup": (
+            read(private / "setup.sh")["content"]
+            if (private / "setup.sh").is_file() else ""
+        ),
+        "meta": meta,
         "validation": runs,
         "metrics": metrics,
         "source": meta.get("source", {}),

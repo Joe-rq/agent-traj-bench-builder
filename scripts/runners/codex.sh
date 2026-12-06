@@ -52,9 +52,9 @@ fi
 rc=$?
 cp "$RUN_DIR/last-message.txt" "$RUN_DIR/agent.stdout" 2>/dev/null || : > "$RUN_DIR/agent.stdout"
 
-# fresh home 里的 auth 可能是副本；成功跑完时把较新的副本同步回真实 home。
-if [ "$rc" -eq 0 ] && [ -f "$CLEAN_HOME/auth.json" ] && \
-   [ "$CLEAN_HOME/auth.json" -nt "$REAL_CODEX_HOME/auth.json" ]; then
+# fresh home 里的 auth 可能是副本，或 Codex 刷新后原子替换了软链。
+# 只要副本更新就同步回真实 home——即使本次 run 因超时/断网失败，也不该丢掉已刷新的 refresh token。
+if [ -f "$CLEAN_HOME/auth.json" ] && [ "$CLEAN_HOME/auth.json" -nt "$REAL_CODEX_HOME/auth.json" ]; then
   cp "$CLEAN_HOME/auth.json" "$REAL_CODEX_HOME/auth.json"
 fi
 

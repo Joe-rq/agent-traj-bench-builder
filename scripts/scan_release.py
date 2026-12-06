@@ -26,7 +26,7 @@ RULES = {
     # 真实邮箱；示例域名除外
     "email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
     "secret": re.compile(
-        r"(?:sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}"
+        r"(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}"
         r"|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
         r"|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}"
         r"|hf_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}"
@@ -51,7 +51,15 @@ def files_under(path: pathlib.Path):
 
 
 def fragments(p: pathlib.Path, text: str):
-    """逐行产出扫描单元。JSONL 先解码：否则转义后的 `\\n@decorator` 会连成假邮箱。"""
+    """逐行产出扫描单元。JSON/JSONL 先解码，否则转义路径与 `\\n@decorator` 会漏报/误报。"""
+    if p.suffix == ".json":
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            yield from text.splitlines()
+            return
+        yield from strings_in(obj)
+        return
     if p.suffix != ".jsonl":
         yield from text.splitlines()
         return
@@ -61,15 +69,19 @@ def fragments(p: pathlib.Path, text: str):
         except ValueError:
             yield line
             continue
-        stack = [obj]
-        while stack:
-            value = stack.pop()
-            if isinstance(value, str):
-                yield from value.splitlines()
-            elif isinstance(value, dict):
-                stack.extend(value.values())
-            elif isinstance(value, list):
-                stack.extend(value)
+        yield from strings_in(obj)
+
+
+def strings_in(obj):
+    stack = [obj]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            yield from value.splitlines()
+        elif isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
 
 
 def scan(paths: list[pathlib.Path]) -> int:
@@ -85,13 +97,18 @@ def scan(paths: list[pathlib.Path]) -> int:
             scanned += 1
             for no, line in enumerate(fragments(p, text), 1):
                 for name, rule in RULES.items():
-                    found = rule.search(URL_USERINFO.sub("", line) if name == "email" else line)
-                    if name == "email" and found and (
-                        found.group(0).split("@")[-1].lower() in EXAMPLE_DOMAINS
-                        or found.group(0).lower() in PLACEHOLDER_EMAILS
-                    ):
-                        found = None
-                    if found:
+                    if name == "email":
+                        # 一行可能有多个邮箱；逐个排除示例域名，别让第一个示例地址掩盖后面的真实地址。
+                        for match in rule.finditer(URL_USERINFO.sub("", line)):
+                            address = match.group(0)
+                            if address.split("@")[-1].lower() in EXAMPLE_DOMAINS:
+                                continue
+                            if address.lower() in PLACEHOLDER_EMAILS:
+                                continue
+                            hits += 1
+                            print(f"{p}:{no}: {name}")
+                        continue
+                    if rule.search(line):
                         hits += 1
                         print(f"{p}:{no}: {name}")
     print(f"scanned {scanned} text files, skipped {skipped}, {hits} hit(s)")

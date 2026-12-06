@@ -1,5 +1,6 @@
 import json
 import pathlib
+import shutil
 import tempfile
 import unittest
 
@@ -80,6 +81,14 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(results["incomplete"], [])
         self.assertEqual(results["metrics"]["by_task"]["01-duration-cli"]["passes"], 1)
 
+        # 3b) 复制同一个 run 不能冒充第二次实跑。
+        source = self.ws / "batch" / "runs" / "01-duration-cli" / "run-oracle-03"
+        duplicate = self.ws / "batch" / "runs" / "01-duration-cli" / "run-dup-04"
+        shutil.copytree(source, duplicate)
+        results = self.collect()
+        self.assertEqual(len(results["runs"]), 3)
+        self.assertTrue(any("重复" in x.get("reason", "") for x in results["skipped"]))
+
         # 4) 发布包 + 数据集 + 扫描。
         release = helpers.python("build_release.py", "--workspace", str(self.ws))
         self.assertEqual(release.returncode, 0, release.stdout + release.stderr)
@@ -101,6 +110,10 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(row["license"]["code"], "MIT")
         self.assertEqual(len(row["validation"]), 3)
         self.assertTrue(any(r.get("agent_patch") for r in row["validation"]))
+        self.assertEqual(row["verifier_test_paths"], ["tests"])
+        self.assertEqual(row["verifier_cheat_path"], "tests/test_duration.py")
+        self.assertIn("ENVIRONMENT.md", row["setup"])
+        self.assertEqual(row["meta"]["id"], "01-duration-cli")
 
     def test_release_rejects_missing_license(self):
         meta_path = self.ws / "batch" / "01-duration-cli" / "meta.json"

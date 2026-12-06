@@ -29,7 +29,7 @@ from task_fingerprint import fingerprint
 REPEAT_MIN = 2
 PASS_MIN = 1
 PYTEST_SUMMARY = re.compile(r"^(\d+ failed, )?\d+ passed\b")
-UNITTEST_STATUS = re.compile(r"^(OK|FAILED \([^)]*\)|FAILED)$")
+UNITTEST_STATUS = re.compile(r"^(OK(?: \(skipped=\d+\))?|FAILED \([^)]*\)|FAILED)$")
 TIMING = re.compile(r" in \d+(\.\d+)?s$")
 
 
@@ -52,7 +52,7 @@ def parse_section(text: str):
     ran = [x for x in lines if x.startswith("Ran ")]
     status = [x for x in lines if UNITTEST_STATUS.match(x)]
     if ran and status:
-        ok = all(x == "OK" for x in status)
+        ok = all(x.startswith("OK") for x in status)
         return ok, f"{ran[-1]}, {status[-1]}"
     return False, "unrecognized verifier output"
 
@@ -76,10 +76,21 @@ def judge(log: str):
     ran = [x for x in lines if x.startswith("Ran ")]
     status = [x for x in lines if UNITTEST_STATUS.match(x)]
     if ran and status:
-        ok = all(x == "OK" for x in status)
+        ok = all(x.startswith("OK") for x in status)
         merged = f"{ran[0]}, {status[0]}"
         return ok, merged, None
     raise SystemExit(f"认不出评分器的输出：{lines}")
+
+
+def result_ok(data: dict, log_ok: bool) -> bool:
+    """退出码是判据；摘要只能把失败说清楚，不能把数量不符/环境错误覆盖成 pass。"""
+    verifier_rc = data.get("verifier_rc")
+    if verifier_rc is None:
+        return log_ok
+    try:
+        return int(verifier_rc) == 0 and log_ok
+    except (TypeError, ValueError):
+        return False
 
 
 def setup_sha256(task_dir: pathlib.Path) -> str:
@@ -89,7 +100,7 @@ def setup_sha256(task_dir: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
 
-def convert_patch(changes: pathlib.Path, dst: pathlib.Path):
+def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str | None = None):
     """把 `diff -ru public workspace` 转成 git 可应用的补丁；返回 (files, changed_lines, path)。"""
     if not changes.is_file():
         return [], 0, None
@@ -105,10 +116,17 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path):
     for line in lines:
         if line.startswith("diff -ru"):
             flush()
-            try:
-                rel = line.split()[-1].split("/workspace/", 1)[1]
-            except IndexError:
-                rel = None
+            rel = None
+            if workspace_root:
+                marker = str(workspace_root).rstrip("/") + "/"
+                if marker in line:
+                    # 用已知工作区根截断，路径里的空格不会被 split 打散。
+                    rel = line.split(marker, 1)[1].rstrip("\r\n")
+            if rel is None:
+                try:
+                    rel = line.split()[-1].split("/workspace/", 1)[1]
+                except IndexError:
+                    rel = None
             body = []
         elif line.startswith("Only in "):
             continue
@@ -150,7 +168,9 @@ def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None):
             [bash_bin(), (task_dir / "private" / "run_verifier.sh").as_posix(), ws.as_posix()],
             capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
         )
-        return judge(verifier.stdout + verifier.stderr)
+        log_ok, hidden, regression = judge(verifier.stdout + verifier.stderr)
+        # 退出码是评分器的最终判据；摘要只用于展示，不能把数量不符/环境错误覆盖成 pass。
+        return (verifier.returncode == 0 and log_ok), hidden, regression
 
 
 def usage_of(run_dir: pathlib.Path) -> dict:
@@ -192,6 +212,7 @@ def collect(cfg: _config.Config):
     batch_root = cfg.path("batch")
     validation_root = cfg.path("validation")
     records, skipped, warnings = [], [], []
+    seen = set()
 
     run_files = sorted(runs_root.glob("*/*/run.json")) if runs_root.is_dir() else []
     for run_json in run_files:
@@ -206,6 +227,10 @@ def collect(cfg: _config.Config):
         if not task or not run or not task_dir.is_dir():
             skipped.append({"task": task, "run": run, "reason": "题包不存在"})
             continue
+        if (task, run) in seen:
+            skipped.append({"task": task, "run": run, "reason": "重复的 (task, run) 记录"})
+            continue
+        seen.add((task, run))
         current_fp = fingerprint(task_dir)
         if data.get("fingerprint") != current_fp:
             skipped.append({"task": task, "run": run, "reason": "任务内容已变（指纹不符）"})
@@ -221,12 +246,15 @@ def collect(cfg: _config.Config):
         if not log_path.is_file():
             skipped.append({"task": task, "run": run, "reason": "缺 verifier.log"})
             continue
-        ok, hidden, regression = judge(log_path.read_text(encoding="utf-8", errors="replace"))
+        log_ok, hidden, regression = judge(log_path.read_text(encoding="utf-8", errors="replace"))
+        ok = result_ok(data, log_ok)
         if data.get("verifier_pass") is not None and bool(data.get("verifier_pass")) != ok:
-            warnings.append(f"{task} {run}: run.json.verifier_pass 与日志不一致；以日志为准")
+            warnings.append(f"{task} {run}: run.json.verifier_pass 与 verifier_rc/日志不一致；以退出码与日志为准")
 
         patch_path = validation_root / "patches" / f"{task}.{run}.patch"
-        files, changed, patch = convert_patch(run_dir / "changes.diff", patch_path)
+        files, changed, patch = convert_patch(
+            run_dir / "changes.diff", patch_path, data.get("workspace_root")
+        )
         check_ok, check_hidden, check_regression = check_patch(task_dir, patch)
         if check_ok != ok:
             raise SystemExit(

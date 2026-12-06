@@ -99,6 +99,9 @@ def check_relative_paths(task: pathlib.Path, paths, where: str, errors: list[str
         if not isinstance(item, str) or not item.strip():
             errors.append(f"{where}: 路径必须是非空字符串")
             continue
+        if "\\" in item or re.match(r"^[A-Za-z]:", item):
+            errors.append(f"{where}: 拒绝 Windows 路径或反斜线穿越：{item}")
+            continue
         pure = pathlib.PurePosixPath(item)
         if pure.is_absolute() or ".." in pure.parts:
             errors.append(f"{where}: 拒绝绝对路径或 ..：{item}")

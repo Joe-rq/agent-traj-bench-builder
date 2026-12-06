@@ -61,9 +61,7 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
-def _candidate_roots(explicit: str | None):
-    if explicit:
-        yield pathlib.Path(explicit).expanduser()
+def _candidate_roots():
     env = os.environ.get("BENCH_ROOT")
     if env:
         yield pathlib.Path(env).expanduser()
@@ -74,7 +72,14 @@ def _candidate_roots(explicit: str | None):
 
 
 def find_root(explicit: str | None = None) -> pathlib.Path | None:
-    for candidate in _candidate_roots(explicit):
+    if explicit:
+        # 显式 --workspace 必须精确指向含 bench.toml 的目录，不回退到 BENCH_ROOT/cwd。
+        try:
+            resolved = pathlib.Path(explicit).expanduser().resolve()
+        except OSError:
+            return None
+        return resolved if (resolved / "bench.toml").is_file() else None
+    for candidate in _candidate_roots():
         try:
             resolved = candidate.resolve()
         except OSError:
@@ -124,7 +129,12 @@ class Config:
 
 
 def load(workspace: str | None = None, require: bool = True) -> Config:
-    root = find_root(workspace)
+    if workspace:
+        root = find_root(workspace)
+        if root is None:
+            raise SystemExit(f"--workspace 下找不到 bench.toml: {workspace}")
+    else:
+        root = find_root(None)
     if root is None:
         if require:
             raise SystemExit(

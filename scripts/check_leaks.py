@@ -45,8 +45,13 @@ def main(argv: list[str]) -> int:
             continue
         if path.is_symlink():
             target = path.resolve()
-            if task / "private" in target.parents or task not in target.parents:
-                errors.append(f"可疑软链: public/{rel} -> {target}")
+            task_root = task.resolve()
+            private_dir = (task_root / "private").resolve()
+            public_root = public.resolve()
+            if target == private_dir or private_dir in target.parents:
+                errors.append(f"可疑软链: public/{rel} -> {target}（指向 private/）")
+            elif public_root not in target.parents and target != public_root:
+                errors.append(f"可疑软链: public/{rel} -> {target}（指向 public/ 之外）")
             continue
         if not path.is_file() or path.stat().st_size > MAX_SCAN_BYTES:
             continue

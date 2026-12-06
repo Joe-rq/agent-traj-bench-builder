@@ -84,6 +84,8 @@ PY
 
 ROOT="$(mktemp -d)"
 WS="$ROOT/workspace"
+PUBLIC_ROOT="$DIR/public"
+WORKSPACE_ROOT="$WS"
 mkdir -p "$WS"
 cp -R "$DIR/public/." "$WS/"
 cp "$DIR/TASK.md" "$WS/TASK.md"
@@ -92,12 +94,14 @@ STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 write_run() {
   "$PY" - "$OUT/run.json" "$TASK" "$RUN" "$RUNNER" "$ACTUAL_MODEL" "$EFFORT" "$STARTED" "$FINISHED" \
-    "$AGENT_RC" "$COMPLETED" "$SETUP_SHA" "$FP" "$SETUP_RC" "$VERIFIER_RC" "$VERIFIER_PASS" "$NOTES" <<'PY'
+    "$AGENT_RC" "$COMPLETED" "$SETUP_SHA" "$FP" "$SETUP_RC" "$VERIFIER_RC" "$VERIFIER_PASS" "$NOTES" \
+    "$PUBLIC_ROOT" "$WORKSPACE_ROOT" <<'PY'
 import json
 import sys
 
 (path, task, run, runner, model, effort, started, finished, agent_rc, completed,
- setup_sha, fp, setup_rc, verifier_rc, verifier_pass, notes) = sys.argv[1:17]
+ setup_sha, fp, setup_rc, verifier_rc, verifier_pass, notes,
+ public_root, workspace_root) = sys.argv[1:19]
 
 
 def num(value):
@@ -128,6 +132,8 @@ out = {
     "fingerprint": fp,
     "verifier_rc": num(verifier_rc),
     "verifier_pass": boolean(verifier_pass),
+    "public_root": public_root,
+    "workspace_root": workspace_root,
     "notes": notes,
 }
 with open(path, "w", encoding="utf-8") as fh:

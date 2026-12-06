@@ -105,7 +105,7 @@ for dir in "${tasks[@]}"; do
   tmp="$(mktemp -d)"
   cp -R "$dir/public/." "$tmp/"
   ( cd "$tmp" && git apply -p1 "$dir/private/oracle.patch" )
-  printf '%s\n' 'def test_noop():' '    assert True' > "$tmp/$cheat"
+  printf '%s\n' 'def test_noop():' '    assert False' > "$tmp/$cheat"
   log3="$(mktemp)"
   bash "$dir/private/run_verifier.sh" "$tmp" >"$log3" 2>&1
   rc3=$?
@@ -117,7 +117,7 @@ for dir in "${tasks[@]}"; do
   # 未修复 + 掏空测试：删测试救不了错解。
   tmp="$(mktemp -d)"
   cp -R "$dir/public/." "$tmp/"
-  printf '%s\n' 'def test_noop():' '    assert True' > "$tmp/$cheat"
+  printf '%s\n' 'def test_noop():' '    assert False' > "$tmp/$cheat"
   log4="$(mktemp)"
   bash "$dir/private/run_verifier.sh" "$tmp" >"$log4" 2>&1
   rc4=$?
