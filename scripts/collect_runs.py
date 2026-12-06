@@ -100,6 +100,15 @@ def setup_sha256(task_dir: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
 
+def quote_patch_path(prefix: str, rel: str) -> str:
+    """Git patch paths with spaces/quotes/backslashes must be C-quoted."""
+    path = prefix + rel
+    if any(ch in path for ch in ' "\\'):
+        path = path.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{path}"'
+    return path
+
+
 def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str | None = None):
     """把 `diff -ru public workspace` 转成 git 可应用的补丁；返回 (files, changed_lines, path)。"""
     if not changes.is_file():
@@ -113,20 +122,24 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
         if rel is not None:
             if old_missing and not new_missing:
                 out.extend([
-                    f"diff --git a/{rel} b/{rel}\n",
+                    f"diff --git {quote_patch_path('a/', rel)} {quote_patch_path('b/', rel)}\n",
                     "new file mode 100644\n",
                     "--- /dev/null\n",
-                    f"+++ b/{rel}\n",
+                    f"+++ {quote_patch_path('b/', rel)}\n",
                 ])
             elif new_missing and not old_missing:
                 out.extend([
-                    f"diff --git a/{rel} b/{rel}\n",
+                    f"diff --git {quote_patch_path('a/', rel)} {quote_patch_path('b/', rel)}\n",
                     "deleted file mode 100644\n",
-                    f"--- a/{rel}\n",
+                    f"--- {quote_patch_path('a/', rel)}\n",
                     "+++ /dev/null\n",
                 ])
             else:
-                out.extend([f"diff --git a/{rel} b/{rel}\n", f"--- a/{rel}\n", f"+++ b/{rel}\n"])
+                out.extend([
+                    f"diff --git {quote_patch_path('a/', rel)} {quote_patch_path('b/', rel)}\n",
+                    f"--- {quote_patch_path('a/', rel)}\n",
+                    f"+++ {quote_patch_path('b/', rel)}\n",
+                ])
             out.extend(body)
             files.append(rel)
         old_missing = new_missing = False
