@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Python syntax
+        run: python -m py_compile $(git ls-files '*.py')
+
+      - name: Bash syntax
+        run: |
+          for f in $(git ls-files '*.sh'); do
+            bash -n "$f"
+          done
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Repo self-scan
+        run: python scripts/scan_release.py .
+
+      - name: Example gates
+        run: bash scripts/selfcheck.sh --workspace examples/workspace
+
+      - name: Example release chain
+        run: |
+          python scripts/build_release.py --workspace examples/workspace
+          python scripts/build_dataset.py --workspace examples/workspace
+          python scripts/scan_release.py examples/workspace/release

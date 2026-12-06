@@ -1,0 +1,33 @@
+# 示例工作区配置。路径相对于本文件所在目录。
+[workspace]
+index = "index"
+candidates = "candidates"
+batch = "batch"
+runs = "batch/runs"
+validation = "validation"
+release = "release"
+
+[scan.claude]
+root = "../sessions"
+since = ""
+
+[scan.opencode]
+# 示例不提供 OpenCode 库；留空即跳过
+db = ""
+since = ""
+
+[scan.codex]
+roots = []
+
+[agent]
+runner = "codex"
+model = ""
+effort = "high"
+timeout_seconds = 2400
+
+[release]
+code_license = "MIT"
+data_license = "CC-BY-4.0"
+
+[release.sources]
+# duration-cli = "../duration-cli"

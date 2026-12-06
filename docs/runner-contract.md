@@ -1,0 +1,70 @@
+# Runner 契约
+
+`run_task.sh` 只做编排：复制 `public/`、跑 `private/setup.sh`、算指纹、调用 runner、跑 verifier、写 `run.json`。
+它不认识任何具体模型；具体 agent 由 `scripts/runners/<name>.sh` 提供。
+
+## 输入
+
+runner 由 `run_task.sh` 以子进程调用，继承以下环境变量：
+
+| 变量 | 含义 |
+|---|---|
+| `TASK_DIR` | 题包绝对路径（`batch/<task>`）；runner **不得**读取其 `private/` |
+| `WORKSPACE` | 本次实跑的工作区副本（已复制 `public/`，并放入 `TASK.md`） |
+| `RUN_DIR` | 本次实跑输出目录（`batch/runs/<task>/<run>`） |
+| `PROMPT` | 给 agent 的提示词文本；runner 应先落成文件，再经 stdin 传给模型，不拼进命令行 |
+| `MODEL` | 配置或命令行给的模型；空 = runner 默认 |
+| `EFFORT` | 推理强度；空 = runner 默认 |
+| `TIMEOUT_SECONDS` | 超时秒数 |
+| `BENCH_ROOT` | 工作区根目录 |
+| `PYTHON` | Python 可执行文件 |
+
+## 输出
+
+runner 必须写：
+
+| 文件 | 内容 |
+|---|---|
+| `RUN_DIR/agent.jsonl` | agent 事件流（JSONL）；最后一条应为 `turn.completed` 表示完整跑完 |
+| `RUN_DIR/agent.stdout` | 面向人的最终输出（可为空） |
+| `RUN_DIR/agent.stderr` | 错误/诊断 |
+| `RUN_DIR/model.txt`（可选） | 实际使用的模型名；`run.json` 会读取它 |
+
+## 完成判定
+
+- **退出 0 仅当 agent 完整跑完一轮**。
+- 非 0 一律视为「没跑完」：`run_task.sh` 写 `run.json.completed=false`，退出 3，**不评分**。
+- 断网、额度耗尽、超时、停在读 stdin，都应返回非 0，而不是伪装成功。
+
+## 禁区
+
+- 不读 `TASK_DIR/private/`（隐藏测试、oracle、评分器）。
+- 不修改 `WORKSPACE` 之外的路径。
+- 不联网抓题；模型端点除外。
+- 不在命令行里拼接提示词（用文件 + stdin）。
+- 不把测试文件或 `ENVIRONMENT.md` 的改动算作 agent 的解法。
+
+## 参考实现：`runners/codex.sh`
+
+- fresh `CODEX_HOME`，只软链/复制真实 `auth.json`，隔离用户级 `AGENTS.md`、config、memories。
+- `--ignore-user-config --ignore-rules`；`--ignore-rules` 只挡 `.rules`，挡不住 `AGENTS.md`。
+- `-c 'web_search="disabled"'`；`-c 'model_reasoning_effort="<effort>"'`。
+- 提示词写入 `RUN_DIR/prompt.md`，用 `codex exec ... - < prompt.md` 经 stdin 喂。
+- 成功后把较新的 auth 副本同步回真实 `CODEX_HOME`，避免 refresh token 轮换后下一次失败。
+- Windows 上额外加 `-c 'windows.sandbox="unelevated"'`（best-effort）。
+
+## 测试用：`runners/noop.sh`
+
+不调用模型，只写一条 `turn.completed` 与空的 stdout/stderr。它不改工作区，所以 verifier 通常判红；用于验证编排链路，不用于评分。
+
+## 加自己的 runner
+
+1. 在 `scripts/runners/` 新建 `<name>.sh`，实现上面的输入/输出/退出码契约。
+2. 在 `bench.toml` 设 `[agent] runner = "<name>"`，或运行时 `BENCH_RUNNER=<name>`。
+3. 也可以让 `BENCH_RUNNER` 直接指向任意绝对路径的 runner 脚本（测试用）。
+4. 用示例题跑一次：
+
+```bash
+BENCH_RUNNER=<name> bash scripts/run_task.sh --workspace examples/workspace 01-duration-cli run-01
+cat examples/workspace/batch/runs/01-duration-cli/run-01/run.json
+```

@@ -1,0 +1,44 @@
+# bench.toml.example —— 工作区配置样例
+# 复制到你的工作区根目录并改名为 bench.toml。
+# 路径相对于 bench.toml 所在目录；~ 会展开为家目录。
+# 优先级：命令行 --workspace > 环境变量 BENCH_ROOT > 当前目录向上查找 bench.toml > 内置默认值。
+
+[workspace]
+index = "index"
+candidates = "candidates"
+batch = "batch"
+runs = "batch/runs"
+validation = "validation"
+release = "release"
+
+[scan.claude]
+# Claude Code 会话目录
+root = "~/.claude/projects"
+# 可选：ISO 日期或时间戳；空 = 不限
+since = ""
+
+[scan.opencode]
+# OpenCode SQLite 会话库；留空 = 跳过 OpenCode 扫描
+db = "~/.local/share/opencode/opencode.db"
+# 可选：ISO 日期或时间戳；空 = 不限。不同机器的会话库时间窗不同，不要抄别人的值。
+since = ""
+
+[scan.codex]
+# Codex 会话目录；留空列表 = 跳过 Codex 扫描
+roots = ["~/.codex/sessions", "~/.codex/archived_sessions"]
+
+[agent]
+# scripts/runners/<name>.sh；本仓自带 codex 与 noop
+runner = "codex"
+# 空 = runner 默认；实际值会写进 run.json
+model = ""
+effort = "high"
+timeout_seconds = 2400
+
+[release]
+code_license = "MIT"
+data_license = "CC-BY-4.0"
+
+[release.sources]
+# 可选：源仓位置，仅用于你自己的记录，不参与发布包生成
+# my-project = "~/code/my-project"

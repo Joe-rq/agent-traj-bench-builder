@@ -1,0 +1,14 @@
+# 过程材料与生成物：不入库
+_tmp/
+index/
+batch/runs/
+validation/
+release/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+node_modules/
+
+# 本机评审配置：因机器而异，不入库
+.claude/dev-launch.review.md

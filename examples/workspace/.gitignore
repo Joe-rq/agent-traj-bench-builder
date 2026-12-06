@@ -1,0 +1,9 @@
+index/
+batch/runs/
+validation/
+release/
+_tmp/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
