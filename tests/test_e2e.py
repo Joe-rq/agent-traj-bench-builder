@@ -115,6 +115,13 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("ENVIRONMENT.md", row["setup"])
         self.assertEqual(row["meta"]["id"], "01-duration-cli")
 
+        # 5) dataset 不应静默接受缺失的补丁引用。
+        patch = self.ws / "release" / "validation" / "patches" / "01-duration-cli.run-oracle-03.patch"
+        patch.unlink()
+        dataset = helpers.python("build_dataset.py", "--workspace", str(self.ws))
+        self.assertNotEqual(dataset.returncode, 0)
+        self.assertIn("补丁不存在", dataset.stderr)
+
     def test_release_rejects_missing_license(self):
         meta_path = self.ws / "batch" / "01-duration-cli" / "meta.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8"))

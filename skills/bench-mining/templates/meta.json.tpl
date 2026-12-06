@@ -73,6 +73,7 @@
   },
   "release": {
     "enabled": true,
+    "allow_unvalidated": false,
     "keep": [
       "<相对 public/ 的子树>"
     ],

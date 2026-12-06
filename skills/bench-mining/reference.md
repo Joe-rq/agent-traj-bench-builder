@@ -260,11 +260,13 @@ bash scripts/run_task.sh <task> run-01
 工作区复制到临时目录，agent 看不到 `private/`。`run_task.sh` 只做编排：
 
 1. 复制 `public/` 到临时工作区，放入 `TASK.md`；
-2. 跑 `private/setup.sh`（若有）；
+2. 跑 `private/setup.sh`（若有），并核对它没有改产品代码/测试；
 3. 算任务指纹与 `setup_sha256`；
 4. 调 `scripts/runners/<name>.sh`；
 5. 跑 `private/run_verifier.sh`；
 6. 写 `changes.diff` 与 `run.json`。
+
+> **读隔离边界**：参考 Codex runner 用 `env -i` 只传最小环境、移除 `TASK_DIR`/`BENCH_ROOT`，agent 输出先写临时目录再拷回；但它不承诺 OS 级读隔离（`workspace-write` 限制写，不保证读；`$CODEX_HOME/auth.json` 仍可被同用户进程读取）。对不可信 agent，用容器/独立用户/只读挂载隔离 workspace。
 
 runner 契约（`docs/runner-contract.md` 写死）：
 
@@ -333,9 +335,9 @@ python3 scripts/build_dataset.py      # release/tasks/ → release/dataset/tasks
 python3 scripts/scan_release.py release/
 ```
 
-- `build_release.py` 只带 `meta.release.keep` 指定的子树；剥离 `source.session_id` / `session_span` / `trajectory_evidence`；把 `release.tags` 提升为顶层 `category` / `difficulty`；按瘦身后的 `public/` 重算指纹；缺 `source.license` 直接拒绝。
-- 打包前会跑 `verify_meta.py` 与 `check_leaks.py`；`release.keep` 为空、题包有结构性泄漏时直接拒绝。
-- `validation/results.json` 里 `held` 的题默认拒绝打包；`--allow-held` 仅用于调试。`incomplete` 只警告，不阻塞。
+- `build_release.py` 只带 `meta.release.keep` 指定的子树；剥离 `source.session_id` / `session_span` / `trajectory_evidence`；把 `release.tags` 的 `category` / `difficulty` 提升为顶层；按瘦身后的 `public/` 重算指纹；缺 `source.license` 直接拒绝。
+- 打包前会跑 `verify_meta.py` 与 `check_leaks.py`；`release.keep` 为空、题包有软链/硬链、或裁掉了 `verifier.test_paths` / `cheat_path` 时直接拒绝。
+- 缺 `validation/results.json`、结果指纹/setup 与当前题不符、或收集结果为 `incomplete`/`held` 的题默认拒绝打包；只有示例/调试可显式设 `release.allow_unvalidated=true` 或传 `--allow-unvalidated`。`held` 另需 `--allow-held`。
 - `status=held` 或 `release.enabled=false` 的题不打包。
 - `build_dataset.py` 生成一行一题的 `tasks.jsonl`，字段与公开数据集对齐。
 - `scan_release.py` 必须 0 命中：本机路径、真实邮箱、疑似密钥、私有仓/内部模型名。

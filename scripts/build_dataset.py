@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """把 release/tasks/ 打成一行一题的数据集文件，供 HuggingFace datasets 加载。
 
+写文件前校验必填字段、patch 引用与任务数；全部行通过后原子替换。
 用法: python3 scripts/build_dataset.py [--workspace DIR]
 输出: <workspace>/release/dataset/tasks.jsonl
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import pathlib
 
 import _config
@@ -29,17 +31,53 @@ def tree(root: pathlib.Path, prefix: str = ""):
     return out
 
 
+def require_text(value, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise SystemExit(f"dataset: {where} 必须是非空字符串")
+    return value
+
+
 def row(task_dir: pathlib.Path, release_root: pathlib.Path, runs: list, metrics, license_info: dict):
     meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+    task_id = require_text(meta.get("id") or task_dir.name, f"{task_dir.name}.id")
+    title = require_text(meta.get("title"), f"{task_dir.name}.title")
+    verifier = meta.get("verifier")
+    if not isinstance(verifier, dict):
+        raise SystemExit(f"dataset: {task_dir.name}.verifier 必须是对象")
+    pass_criteria = require_text(verifier.get("pass_criteria"), f"{task_dir.name}.verifier.pass_criteria")
+    baseline = meta.get("baseline")
+    if not isinstance(baseline, dict) or not baseline:
+        raise SystemExit(f"dataset: {task_dir.name}.baseline 必须是非空对象")
+    source = meta.get("source")
+    if not isinstance(source, dict) or not str(source.get("license", "")).strip():
+        raise SystemExit(f"dataset: {task_dir.name}.source.license 必须存在")
+    if not (task_dir / "TASK.md").is_file():
+        raise SystemExit(f"dataset: {task_dir.name} 缺 TASK.md")
+    public = task_dir / "public"
+    if not public.is_dir():
+        raise SystemExit(f"dataset: {task_dir.name} 缺 public/")
     private = task_dir / "private"
+    for name in ("oracle.patch", "run_verifier.sh"):
+        if not (private / name).is_file():
+            raise SystemExit(f"dataset: {task_dir.name} 缺 private/{name}")
+    hidden = tree(private / "hidden", "hidden/")
+    if not hidden:
+        raise SystemExit(f"dataset: {task_dir.name} 的 hidden 为空")
+    workspace = tree(public)
+    if not workspace:
+        raise SystemExit(f"dataset: {task_dir.name} 的 public 为空")
+
     for run in runs:
         rel = run.get("agent_patch")
         if rel:
             path = release_root / rel
-            run["agent_patch"] = path.read_text(encoding="utf-8") if path.is_file() else ""
+            if not path.is_file():
+                raise SystemExit(f"dataset: {task_dir.name} {run.get('run')} 的补丁不存在：{rel}")
+            run["agent_patch"] = path.read_text(encoding="utf-8")
+
     return {
-        "id": meta.get("id", task_dir.name),
-        "title": meta.get("title", ""),
+        "id": task_id,
+        "title": title,
         "category": meta.get("category") or meta.get("release", {}).get("tags", {}).get("category"),
         "difficulty": meta.get("difficulty") or meta.get("release", {}).get("tags", {}).get("difficulty"),
         "instruction": (task_dir / "TASK.md").read_text(encoding="utf-8"),
@@ -47,18 +85,18 @@ def row(task_dir: pathlib.Path, release_root: pathlib.Path, runs: list, metrics,
             p.name: p.read_text(encoding="utf-8")
             for p in sorted(task_dir.glob("REVIEW-*.md"))
         },
-        "workspace": tree(task_dir / "public"),
-        "hidden_tests": tree(private / "hidden", "hidden/"),
+        "workspace": workspace,
+        "hidden_tests": hidden,
         "oracle_patch": read(private / "oracle.patch")["content"],
         "verifier": read(private / "run_verifier.sh")["content"],
         "assertion_map": meta.get("assertion_map", []),
         "assertion_default": meta.get("assertion_default"),
-        "verifier_expect": meta.get("verifier", {}).get("expect"),
-        "verifier_test_paths": meta.get("verifier", {}).get("test_paths", []),
-        "verifier_cheat_path": meta.get("verifier", {}).get("cheat_path"),
+        "verifier_expect": verifier.get("expect"),
+        "verifier_test_paths": verifier.get("test_paths", []),
+        "verifier_cheat_path": verifier.get("cheat_path"),
         "evaluation": meta.get("evaluation"),
-        "pass_criteria": meta.get("verifier", {}).get("pass_criteria", ""),
-        "baseline": meta.get("baseline", {}),
+        "pass_criteria": pass_criteria,
+        "baseline": baseline,
         "setup": (
             read(private / "setup.sh")["content"]
             if (private / "setup.sh").is_file() else ""
@@ -66,7 +104,7 @@ def row(task_dir: pathlib.Path, release_root: pathlib.Path, runs: list, metrics,
         "meta": meta,
         "validation": runs,
         "metrics": metrics,
-        "source": meta.get("source", {}),
+        "source": source,
         "license": license_info,
     }
 
@@ -92,15 +130,25 @@ def main(argv: list[str] | None = None) -> int:
         by_task = results.get("metrics", {}).get("by_task", {})
 
     out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
     count = 0
-    with out.open("w", encoding="utf-8") as fh:
-        for task_dir in sorted(tasks_dir.iterdir()) if tasks_dir.is_dir() else []:
-            if not (task_dir / "meta.json").is_file():
-                continue
-            this = [r for r in runs if r.get("task") == task_dir.name]
-            fh.write(json.dumps(row(task_dir, release_root, this, by_task.get(task_dir.name), license_info),
-                               ensure_ascii=False) + "\n")
-            count += 1
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            for task_dir in sorted(tasks_dir.iterdir()) if tasks_dir.is_dir() else []:
+                if not (task_dir / "meta.json").is_file():
+                    continue
+                this = [r for r in runs if r.get("task") == task_dir.name]
+                fh.write(json.dumps(
+                    row(task_dir, release_root, this, by_task.get(task_dir.name), license_info),
+                    ensure_ascii=False,
+                ) + "\n")
+                count += 1
+        if count == 0:
+            raise SystemExit("dataset: 没有可导出的题")
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     print(f"wrote {count} row(s) to {out}")
     return 0
 

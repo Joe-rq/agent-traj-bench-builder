@@ -21,8 +21,8 @@ EXAMPLE_DOMAINS = {
 PLACEHOLDER_EMAILS = {"admin@mail.com", "feross@feross.org"}
 RULES = {
     # 写死的本机绝对路径会带出用户名（macOS / Linux / Windows）
-    "local-path": re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+"),
-    "windows-path": re.compile(r"[A-Za-z]:\\Users\\[^\\\s]+"),
+    "local-path": re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+", re.I),
+    "windows-path": re.compile(r"[A-Za-z]:[\\/]Users[\\/][^\\/\s]+", re.I),
     # 真实邮箱；示例域名除外
     "email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
     "secret": re.compile(
@@ -36,40 +36,39 @@ RULES = {
     # 私有仓名与内部模型名：公开物不应出现
     "private-ref": re.compile(r"agent-traj-bench" r"-workspace|gpt-6\.1-" r"sol"),
 }
-URL_USERINFO = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/'\"]*@")
 
 
 def files_under(path: pathlib.Path):
     if path.is_file():
         yield path
         return
+    if not path.is_dir():
+        return
     for p in sorted(path.rglob("*")):
-        if any(part in SKIP for part in p.parts):
+        rel = p.relative_to(path)
+        if any(part in SKIP for part in rel.parts):
             continue
         if p.is_file() and not p.is_symlink():
             yield p
 
 
 def fragments(p: pathlib.Path, text: str):
-    """逐行产出扫描单元。JSON/JSONL 先解码，否则转义路径与 `\\n@decorator` 会漏报/误报。"""
-    if p.suffix == ".json":
+    """先扫原始文本，再扫 JSON/JSONL 解码后的字符串；两种编码都覆盖。"""
+    yield from text.splitlines()
+    suffix = p.suffix.lower()
+    if suffix == ".json":
         try:
             obj = json.loads(text)
         except ValueError:
-            yield from text.splitlines()
             return
         yield from strings_in(obj)
-        return
-    if p.suffix != ".jsonl":
-        yield from text.splitlines()
-        return
-    for line in text.splitlines():
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            yield line
-            continue
-        yield from strings_in(obj)
+    elif suffix == ".jsonl":
+        for line in text.splitlines():
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            yield from strings_in(obj)
 
 
 def strings_in(obj):
@@ -88,6 +87,10 @@ def strings_in(obj):
 def scan(paths: list[pathlib.Path]) -> int:
     hits = scanned = skipped = 0
     for path in paths:
+        if not path.exists():
+            print(f"missing path: {path}", file=sys.stderr)
+            return 2
+    for path in paths:
         for p in files_under(path):
             try:
                 text = p.read_text(encoding="utf-8")
@@ -100,7 +103,7 @@ def scan(paths: list[pathlib.Path]) -> int:
                 for name, rule in RULES.items():
                     if name == "email":
                         # 一行可能有多个邮箱；逐个排除示例域名，别让第一个示例地址掩盖后面的真实地址。
-                        for match in rule.finditer(URL_USERINFO.sub("", line)):
+                        for match in rule.finditer(line):
                             address = match.group(0)
                             if address.split("@")[-1].lower() in EXAMPLE_DOMAINS:
                                 continue
@@ -112,6 +115,9 @@ def scan(paths: list[pathlib.Path]) -> int:
                     if rule.search(line):
                         hits += 1
                         print(f"{p}:{no}: {name}")
+    if scanned == 0:
+        print("no text files scanned", file=sys.stderr)
+        return 2
     print(f"scanned {scanned} text files, skipped {skipped}, {hits} hit(s)")
     return 1 if hits else 0
 

@@ -92,10 +92,10 @@ timeout_seconds = 2400
 
 - **题包**：`batch/<task>/{TASK.md, public/, private/{hidden/, oracle.patch, run_verifier.sh, setup.sh?}, meta.json}`
 - **判据**：父提交红、oracle 绿；隐藏测试逐条映射到 `TASK.md`（`assertion_map`）；评分前从 pristine `public/` 还原 `verifier.test_paths`，再注入 hidden，最后核对 `verifier.expect`。
-- **任务级环境**：`private/setup.sh` 只装依赖/写 `ENVIRONMENT.md`，不改产品代码与测试；失败不评分。
-- **实跑**：`run_task.sh` 只做编排，runner 由 `scripts/runners/<name>.sh` 提供；Codex 是参考实现，`noop` 用于测试。
+- **任务级环境**：`private/setup.sh` 只装依赖/写 `ENVIRONMENT.md`，不改产品代码与测试；`run_task.sh` 与 `selfcheck.sh` 都会核对 setup 没有改 public；失败不评分。
+- **实跑**：`run_task.sh` 只做编排，runner 由 `scripts/runners/<name>.sh` 提供；Codex 是参考实现，`noop` 用于测试。参考 runner 用最小环境 + 临时输出目录，移除 `TASK_DIR`/`BENCH_ROOT`；完整读隔离需容器。
 - **收集**：自动发现 `batch/runs/*/*/run.json`，无白名单；指纹或 setup 变化即作废旧 run；每份补丁重打分复核。
-- **发布**：`meta.release.keep` 决定带哪些子树；`meta.source.license` 必填；公开包默认 `evaluation.rankable=false`。
+- **发布**：`meta.release.keep` 决定带哪些子树；`meta.source.license` 必填；缺验证结果、结果过期、`incomplete`/`held` 默认拒绝；示例用 `allow_unvalidated=true`。公开包默认 `evaluation.rankable=false`。
 
 ## 目录
 

@@ -44,6 +44,10 @@ runner 必须写：
 - 不在命令行里拼接提示词（用文件 + stdin）。
 - 不把测试文件或 `ENVIRONMENT.md` 的改动算作 agent 的解法。
 
+> **读隔离的边界**：参考 runner 用 `env -i` 只传最小环境，并移除 `TASK_DIR` / `BENCH_ROOT`，agent 的输出也先写临时目录再拷回；这能避免把 private 路径直接交给 agent 进程。
+> 但它**不承诺 OS 级读隔离**：`workspace-write` 限制写，不保证 agent 不能搜索本机其他路径，`$CODEX_HOME/auth.json` 也仍可被同用户进程读取。
+> 对不可信 agent，请用容器 / 独立用户 / 只读挂载把 workspace 隔离出来，再跑本 runner。
+
 ## 参考实现：`runners/codex.sh`
 
 - fresh `CODEX_HOME`，只软链/复制真实 `auth.json`，隔离用户级 `AGENTS.md`、config、memories。

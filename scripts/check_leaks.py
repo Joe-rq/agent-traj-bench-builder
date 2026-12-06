@@ -44,14 +44,10 @@ def main(argv: list[str]) -> int:
             errors.append(f"禁止的文件: public/{rel}")
             continue
         if path.is_symlink():
-            target = path.resolve()
-            task_root = task.resolve()
-            private_dir = (task_root / "private").resolve()
-            public_root = public.resolve()
-            if target == private_dir or private_dir in target.parents:
-                errors.append(f"可疑软链: public/{rel} -> {target}（指向 private/）")
-            elif public_root not in target.parents and target != public_root:
-                errors.append(f"可疑软链: public/{rel} -> {target}（指向 public/ 之外）")
+            errors.append(f"禁止软链: public/{rel} -> {path.resolve()}")
+            continue
+        if path.is_file() and path.stat().st_nlink > 1:
+            errors.append(f"禁止硬链（nlink>1）: public/{rel}")
             continue
         if not path.is_file() or path.stat().st_size > MAX_SCAN_BYTES:
             continue

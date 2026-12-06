@@ -65,7 +65,7 @@ class ReviewFixesTest(unittest.TestCase):
             os.symlink("../private", link)
             result = helpers.python("check_leaks.py", str(task))
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn("可疑软链", result.stdout + result.stderr)
+            self.assertIn("禁止软链", result.stdout + result.stderr)
 
     def test_verify_meta_rejects_windows_path(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -81,7 +81,8 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertFalse(collect_runs.result_ok({"verifier_rc": 1}, True))
         self.assertTrue(collect_runs.result_ok({"verifier_rc": 0}, True))
         self.assertFalse(collect_runs.result_ok({"verifier_rc": 0}, False))
-        self.assertTrue(collect_runs.result_ok({}, True))
+        self.assertFalse(collect_runs.result_ok({}, True))
+        self.assertFalse(collect_runs.result_ok({"verifier_rc": False}, True))
 
     def test_collect_judge_accepts_unittest_skip(self):
         log = "== hidden ==\nRan 3 tests in 0.01s\n\nOK (skipped=1)\n"
@@ -145,6 +146,270 @@ class ReviewFixesTest(unittest.TestCase):
             self.assertEqual(applied.returncode, 0, applied.stderr)
             self.assertFalse((target / "gone b.txt").exists())
             self.assertEqual((target / "new b.txt").read_text(encoding="utf-8"), "new")
+
+    def test_selfcheck_skips_dynamic_probes_on_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            task = ws / "batch" / "01-duration-cli"
+            meta = json.loads((task / "meta.json").read_text(encoding="utf-8"))
+            meta["verifier"]["test_paths"] = ["../victim"]
+            (task / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            victim = ws / "victim"
+            victim.mkdir()
+            (victim / "keep.txt").write_text("keep", encoding="utf-8")
+            result = helpers.bash("selfcheck.sh", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((victim / "keep.txt").exists())
+
+    def test_verify_meta_rejects_cheat_path_outside_test_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = helpers.copy_example_task(pathlib.Path(tmp))
+            meta = json.loads((task / "meta.json").read_text(encoding="utf-8"))
+            meta["verifier"]["cheat_path"] = "README.md"
+            (task / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            result = helpers.python("verify_meta.py", str(task))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cheat_path", result.stderr)
+
+    def test_verify_meta_rejects_extra_release_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = helpers.copy_example_task(pathlib.Path(tmp))
+            meta = json.loads((task / "meta.json").read_text(encoding="utf-8"))
+            meta["release"]["tags"]["source"] = {"session_id": "PRIVATE"}
+            (task / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            result = helpers.python("verify_meta.py", str(task))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("release.tags", result.stderr)
+
+    def test_scan_release_rejects_zero_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = pathlib.Path(tmp) / "empty"
+            empty.mkdir()
+            result = helpers.python("scan_release.py", str(empty))
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("no text files", result.stderr)
+
+            missing = pathlib.Path(tmp) / "missing"
+            result = helpers.python("scan_release.py", str(missing))
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("missing path", result.stderr)
+
+    def test_scan_release_scans_release_under_skipped_ancestor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "_tmp" / "release"
+            root.mkdir(parents=True)
+            (root / "x.txt").write_text("sk-" + "proj-" + "A" * 40 + "\n", encoding="utf-8")
+            result = helpers.python("scan_release.py", str(root))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("secret", result.stdout)
+
+    def test_check_leaks_rejects_hardlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = helpers.copy_example_task(pathlib.Path(tmp))
+            os.link(task / "public" / "README.md", task / "public" / "hard.md")
+            result = helpers.python("check_leaks.py", str(task))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("硬链", result.stdout + result.stderr)
+
+    def test_build_release_rejects_missing_results_when_not_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            meta_path = ws / "batch" / "01-duration-cli" / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["release"]["allow_unvalidated"] = False
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            result = helpers.python("build_release.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("缺 validation", result.stderr)
+
+    def test_build_release_rejects_stale_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            meta_path = ws / "batch" / "01-duration-cli" / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["release"]["allow_unvalidated"] = False
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            validation = ws / "validation"
+            validation.mkdir()
+            (validation / "results.json").write_text(json.dumps({
+                "runs": [{
+                    "task": "01-duration-cli",
+                    "run": "run-old",
+                    "fingerprint": "deadbeef",
+                    "setup_sha256": "deadbeef",
+                }],
+                "held": [],
+                "incomplete": [],
+            }), encoding="utf-8")
+            result = helpers.python("build_release.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("指纹", result.stderr)
+
+    def test_build_release_rejects_keep_dropping_test_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            meta_path = ws / "batch" / "01-duration-cli" / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["release"]["allow_unvalidated"] = True
+            meta["release"]["keep"] = ["duration_cli", "README.md", "LICENSE"]
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            result = helpers.python("build_release.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("test_paths", result.stdout + result.stderr)
+
+    def test_build_dataset_rejects_missing_patch_ref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            release = ws / "release"
+            task_out = release / "tasks" / "01-duration-cli"
+            shutil.copytree(ws / "batch" / "01-duration-cli", task_out)
+            validation = release / "validation"
+            validation.mkdir(parents=True)
+            (validation / "results.json").write_text(json.dumps({
+                "runs": [{
+                    "task": "01-duration-cli",
+                    "run": "run-old",
+                    "agent_patch": "validation/patches/missing.patch",
+                }],
+                "metrics": {"by_task": {}},
+            }), encoding="utf-8")
+            result = helpers.python("build_dataset.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("补丁不存在", result.stderr)
+
+    def test_build_dataset_rejects_zero_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            (ws / "release" / "tasks").mkdir(parents=True)
+            result = helpers.python("build_dataset.py", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("没有可导出", result.stderr)
+
+    def test_judge_unrecognized_returns_false(self):
+        ok, hidden, regression = collect_runs.judge("garbage")
+        self.assertFalse(ok)
+        self.assertIn("unrecognized", hidden)
+        self.assertIsNone(regression)
+
+    def test_selfcheck_rejects_setup_modifying_product(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            task = ws / "batch" / "01-duration-cli"
+            setup = task / "private" / "setup.sh"
+            setup.write_text(
+                setup.read_text(encoding="utf-8")
+                + '\necho "# hacked" >> "$WORKSPACE/duration_cli/parser.py"\n',
+                encoding="utf-8",
+            )
+            result = helpers.bash("selfcheck.sh", "--workspace", str(ws))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("setup 修改", result.stdout + result.stderr)
+
+    def test_config_rejects_empty_workspace_and_invalid_bench_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = helpers.python("_config.py", "--workspace", "", "--root")
+            self.assertNotEqual(result.returncode, 0)
+            result = helpers.python(
+                "_config.py", "--root",
+                env={"BENCH_ROOT": str(pathlib.Path(tmp) / "nope")},
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("BENCH_ROOT", result.stderr)
+
+    def test_convert_patch_preserves_hunk_lines_like_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            (a / "f.txt").write_text("-- old\nctx\n", encoding="utf-8")
+            (b / "f.txt").write_text("++ new\nctx\n", encoding="utf-8")
+            diff = helpers.run(["diff", "-ruN", str(a), str(b)])
+            changes = root / "changes.diff"
+            changes.write_text(diff.stdout, encoding="utf-8")
+            files, changed, patch = collect_runs.convert_patch(changes, root / "out.patch", str(b))
+            self.assertEqual(files, ["f.txt"])
+            target = root / "target"
+            shutil.copytree(a, target)
+            applied = helpers.run(["git", "apply", "-p1", str(patch)], cwd=target)
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertEqual((target / "f.txt").read_text(encoding="utf-8"), "++ new\nctx\n")
+
+    def test_convert_patch_handles_timezone_absent_timestamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            (b / "new.txt").write_text("new", encoding="utf-8")
+            diff = helpers.run(["diff", "-ruN", str(a), str(b)], env={"TZ": "America/New_York"})
+            changes = root / "changes.diff"
+            changes.write_text(diff.stdout, encoding="utf-8")
+            files, changed, patch = collect_runs.convert_patch(changes, root / "out.patch", str(b))
+            self.assertEqual(files, ["new.txt"])
+            target = root / "target"
+            target.mkdir()
+            applied = helpers.run(["git", "apply", "-p1", str(patch)], cwd=target)
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertEqual((target / "new.txt").read_text(encoding="utf-8"), "new")
+
+    def test_judge_accepts_pytest_banner(self):
+        log = "== hidden ==\n============================== 1 passed in 0.01s ==============================\n"
+        ok, hidden, regression = collect_runs.judge(log)
+        self.assertTrue(ok)
+        self.assertIn("1 passed", hidden)
+        self.assertIsNone(regression)
+
+    def test_scan_release_uppercase_json_and_forward_slash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "X.JSON"
+            p.write_text(json.dumps({"p": "C:" + "/" + "Users/alice/secret.txt"}), encoding="utf-8")
+            result = helpers.python("scan_release.py", tmp)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("windows-path", result.stdout)
+
+    def test_scan_release_url_userinfo_email(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "x.txt"
+            p.write_text("https://" + "alice@" + "private-company.org\n", encoding="utf-8")
+            result = helpers.python("scan_release.py", tmp)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("email", result.stdout)
+
+    def test_scan_release_duplicate_json_key_secret(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "x.json"
+            p.write_text(
+                '{"k": "' + "sk-" + "proj-" + "A" * 40 + '", "k": "safe"}',
+                encoding="utf-8",
+            )
+            result = helpers.python("scan_release.py", tmp)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("secret", result.stdout)
+
+    def test_build_release_filters_validation_patches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            copy_task = ws / "batch" / "02-duration-cli-copy"
+            shutil.copytree(ws / "batch" / "01-duration-cli", copy_task)
+            meta_path = copy_task / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["release"]["enabled"] = False
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+            validation = ws / "validation"
+            patches = validation / "patches"
+            patches.mkdir(parents=True)
+            (patches / "01-duration-cli.run-a.patch").write_text("a", encoding="utf-8")
+            (patches / "02-duration-cli-copy.run-b.patch").write_text("b", encoding="utf-8")
+            (validation / "results.json").write_text(
+                json.dumps({"runs": [], "held": [], "incomplete": []}), encoding="utf-8"
+            )
+            result = helpers.python("build_release.py", "--workspace", str(ws))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            out_patches = ws / "release" / "validation" / "patches"
+            self.assertTrue((out_patches / "01-duration-cli.run-a.patch").is_file())
+            self.assertFalse((out_patches / "02-duration-cli-copy.run-b.patch").exists())
 
     def test_build_release_rejects_empty_keep(self):
         with tempfile.TemporaryDirectory() as tmp:

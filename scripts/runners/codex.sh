@@ -17,7 +17,8 @@ case "$(uname -s)" in
 esac
 
 CLEAN_HOME="$(mktemp -d)"
-trap 'rm -rf "$CLEAN_HOME"' EXIT
+AGENT_OUT="$(mktemp -d)"
+trap 'rm -rf "$CLEAN_HOME" "$AGENT_OUT"' EXIT
 if [ -f "$REAL_CODEX_HOME/auth.json" ]; then
   ln -s "$REAL_CODEX_HOME/auth.json" "$CLEAN_HOME/auth.json" 2>/dev/null || \
     cp "$REAL_CODEX_HOME/auth.json" "$CLEAN_HOME/auth.json"
@@ -32,7 +33,7 @@ ARGS=( exec -s workspace-write -C "$WORKSPACE" --skip-git-repo-check --ephemeral
        --ignore-user-config --ignore-rules
        -c 'web_search="disabled"'
        -c "model_reasoning_effort=\"$EFFORT\""
-       --json -o "$RUN_DIR/last-message.txt" )
+       --json -o "$AGENT_OUT/last-message.txt" )
 if [ -n "$MODEL" ]; then
   ARGS+=( -m "$MODEL" )
 fi
@@ -40,17 +41,29 @@ if [ "$IS_WINDOWS" -eq 1 ]; then
   ARGS+=( -c 'windows.sandbox="unelevated"' )
 fi
 
-# macOS 默认没有 timeout；优先 timeout，其次 gtimeout，都没有就不加超时（由 runner 退出码兜底）。
+# 超时必须生效：没有 timeout/gtimeout 就不要裸跑，否则 TIMEOUT_SECONDS 形同虚设。
 TIMEOUT_BIN="$(command -v timeout || command -v gtimeout || true)"
-if [ -n "$TIMEOUT_BIN" ]; then
-  CODEX_HOME="$CLEAN_HOME" "$TIMEOUT_BIN" "$TIMEOUT_SECONDS" codex "${ARGS[@]}" - \
-    < "$RUN_DIR/prompt.md" > "$RUN_DIR/agent.jsonl" 2> "$RUN_DIR/agent.stderr"
-else
-  CODEX_HOME="$CLEAN_HOME" codex "${ARGS[@]}" - \
-    < "$RUN_DIR/prompt.md" > "$RUN_DIR/agent.jsonl" 2> "$RUN_DIR/agent.stderr"
+if [ -z "$TIMEOUT_BIN" ]; then
+  echo "需要 timeout 或 gtimeout 才能保证 TIMEOUT_SECONDS 生效；请先安装（macOS: brew install coreutils）。" >&2
+  exit 2
 fi
+
+# 最小环境：不把 TASK_DIR/BENCH_ROOT 与宿主 API key 传给 agent 进程。
+RUN_ENV=(env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CLEAN_HOME" \
+  TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-C.UTF-8}")
+[ -n "${NO_PROXY:-}" ] && RUN_ENV+=("NO_PROXY=$NO_PROXY")
+[ -n "${no_proxy:-}" ] && RUN_ENV+=("no_proxy=$no_proxy")
+[ -n "${HTTP_PROXY:-}" ] && RUN_ENV+=("HTTP_PROXY=$HTTP_PROXY")
+[ -n "${HTTPS_PROXY:-}" ] && RUN_ENV+=("HTTPS_PROXY=$HTTPS_PROXY")
+[ -n "${http_proxy:-}" ] && RUN_ENV+=("http_proxy=$http_proxy")
+[ -n "${https_proxy:-}" ] && RUN_ENV+=("https_proxy=$https_proxy")
+
+"${RUN_ENV[@]}" "$TIMEOUT_BIN" "$TIMEOUT_SECONDS" codex "${ARGS[@]}" - \
+  < "$RUN_DIR/prompt.md" > "$AGENT_OUT/agent.jsonl" 2> "$AGENT_OUT/agent.stderr"
 rc=$?
-cp "$RUN_DIR/last-message.txt" "$RUN_DIR/agent.stdout" 2>/dev/null || : > "$RUN_DIR/agent.stdout"
+cp "$AGENT_OUT/agent.jsonl" "$RUN_DIR/agent.jsonl" 2>/dev/null || : > "$RUN_DIR/agent.jsonl"
+cp "$AGENT_OUT/agent.stderr" "$RUN_DIR/agent.stderr" 2>/dev/null || : > "$RUN_DIR/agent.stderr"
+cp "$AGENT_OUT/last-message.txt" "$RUN_DIR/agent.stdout" 2>/dev/null || : > "$RUN_DIR/agent.stdout"
 
 # fresh home 里的 auth 可能是副本，或 Codex 刷新后原子替换了软链。
 # 只要副本更新就同步回真实 home——即使本次 run 因超时/断网失败，也不该丢掉已刷新的 refresh token。

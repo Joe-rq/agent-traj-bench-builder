@@ -118,8 +118,14 @@ def check_release(task: pathlib.Path, meta: dict, errors: list[str]):
     enabled = release.get("enabled")
     if not isinstance(enabled, bool):
         errors.append("release.enabled: 必须是布尔值")
+    if "allow_unvalidated" in release and not isinstance(release["allow_unvalidated"], bool):
+        errors.append("release.allow_unvalidated: 必须是布尔值")
     check_relative_paths(task, release.get("keep"), "release.keep", errors)
     tags = release.get("tags")
+    if isinstance(tags, dict):
+        extra = sorted(set(tags) - {"category", "difficulty"})
+        if extra:
+            errors.append(f"release.tags: 只允许 category / difficulty，多余键：{', '.join(extra)}")
     if enabled and (not isinstance(tags, dict) or not tags.get("category") or not tags.get("difficulty")):
         errors.append("release.tags: enabled=true 时必须含非空的 category 与 difficulty")
 
@@ -203,11 +209,23 @@ def verify(task: pathlib.Path) -> list[str]:
                 check_expect(value, f"verifier.expect.{section}", errors)
 
     check_relative_paths(task, verifier.get("test_paths"), "verifier.test_paths", errors)
+    test_paths = verifier.get("test_paths")
     cheat = verifier.get("cheat_path")
     if not isinstance(cheat, str) or not cheat.strip():
         errors.append("verifier.cheat_path: 必填；selfcheck 的改测试探针依赖它")
+    elif "\\" in cheat or re.match(r"^[A-Za-z]:", cheat):
+        errors.append(f"verifier.cheat_path: 拒绝 Windows 路径或反斜线穿越：{cheat}")
+    elif pathlib.PurePosixPath(cheat).is_absolute() or ".." in pathlib.PurePosixPath(cheat).parts:
+        errors.append(f"verifier.cheat_path: 拒绝绝对路径或 ..：{cheat}")
     elif not (task / "public" / cheat).is_file():
         errors.append(f"verifier.cheat_path: public/{cheat} 不存在")
+    elif isinstance(test_paths, list) and not any(
+        isinstance(item, str) and (
+            cheat == item.rstrip("/") or cheat.startswith(item.rstrip("/") + "/")
+        )
+        for item in test_paths
+    ):
+        errors.append(f"verifier.cheat_path: 必须位于某个 verifier.test_paths 内：{cheat}")
 
     evaluation = meta.get("evaluation")
     if not isinstance(evaluation, dict):

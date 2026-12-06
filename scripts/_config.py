@@ -62,9 +62,6 @@ def deep_merge(base: dict, override: dict) -> dict:
 
 
 def _candidate_roots():
-    env = os.environ.get("BENCH_ROOT")
-    if env:
-        yield pathlib.Path(env).expanduser()
     cwd = pathlib.Path.cwd()
     for parent in (cwd, *cwd.parents):
         yield parent
@@ -72,10 +69,23 @@ def _candidate_roots():
 
 
 def find_root(explicit: str | None = None) -> pathlib.Path | None:
-    if explicit:
+    if explicit is not None:
         # 显式 --workspace 必须精确指向含 bench.toml 的目录，不回退到 BENCH_ROOT/cwd。
+        text = str(explicit).strip()
+        if not text:
+            return None
         try:
-            resolved = pathlib.Path(explicit).expanduser().resolve()
+            resolved = pathlib.Path(text).expanduser().resolve()
+        except OSError:
+            return None
+        return resolved if (resolved / "bench.toml").is_file() else None
+    env = os.environ.get("BENCH_ROOT")
+    if env is not None:
+        text = str(env).strip()
+        if not text:
+            return None
+        try:
+            resolved = pathlib.Path(text).expanduser().resolve()
         except OSError:
             return None
         return resolved if (resolved / "bench.toml").is_file() else None
@@ -129,12 +139,14 @@ class Config:
 
 
 def load(workspace: str | None = None, require: bool = True) -> Config:
-    if workspace:
+    if workspace is not None:
         root = find_root(workspace)
         if root is None:
-            raise SystemExit(f"--workspace 下找不到 bench.toml: {workspace}")
+            raise SystemExit(f"--workspace 下找不到 bench.toml: {workspace!r}")
     else:
         root = find_root(None)
+        if root is None and os.environ.get("BENCH_ROOT") is not None:
+            raise SystemExit(f"BENCH_ROOT 下找不到 bench.toml: {os.environ.get('BENCH_ROOT')!r}")
     if root is None:
         if require:
             raise SystemExit(

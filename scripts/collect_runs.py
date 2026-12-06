@@ -28,7 +28,7 @@ from task_fingerprint import fingerprint
 
 REPEAT_MIN = 2
 PASS_MIN = 1
-PYTEST_SUMMARY = re.compile(r"^(\d+ failed, )?\d+ passed\b")
+PYTEST_SUMMARY = re.compile(r"(?:^|\s)(\d+ failed, )?\d+ passed\b")
 UNITTEST_STATUS = re.compile(r"^(OK(?: \(skipped=\d+\))?|FAILED \([^)]*\)|FAILED)$")
 TIMING = re.compile(r" in \d+(\.\d+)?s$")
 
@@ -37,7 +37,7 @@ def summaries(log: str) -> list[str]:
     out = []
     for raw in log.splitlines():
         line = raw.strip()
-        if PYTEST_SUMMARY.match(line) or line.startswith("Ran ") or UNITTEST_STATUS.match(line):
+        if PYTEST_SUMMARY.search(line) or line.startswith("Ran ") or UNITTEST_STATUS.match(line):
             out.append(TIMING.sub("", line))
     return out
 
@@ -79,18 +79,15 @@ def judge(log: str):
         ok = all(x.startswith("OK") for x in status)
         merged = f"{ran[0]}, {status[0]}"
         return ok, merged, None
-    raise SystemExit(f"认不出评分器的输出：{lines}")
+    return False, "unrecognized verifier output", None
 
 
 def result_ok(data: dict, log_ok: bool) -> bool:
-    """退出码是判据；摘要只能把失败说清楚，不能把数量不符/环境错误覆盖成 pass。"""
+    """退出码是判据；completed run 必须有非布尔整数 verifier_rc。"""
     verifier_rc = data.get("verifier_rc")
-    if verifier_rc is None:
-        return log_ok
-    try:
-        return int(verifier_rc) == 0 and log_ok
-    except (TypeError, ValueError):
+    if not isinstance(verifier_rc, int) or isinstance(verifier_rc, bool):
         return False
+    return verifier_rc == 0 and log_ok
 
 
 def setup_sha256(task_dir: pathlib.Path) -> str:
@@ -116,6 +113,7 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
     lines = changes.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
     out, files, rel, body = [], [], None, []
     old_missing = new_missing = False
+    in_hunk = False
 
     def flush():
         nonlocal old_missing, new_missing
@@ -148,6 +146,7 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
         if line.startswith("diff -ru"):
             flush()
             rel = None
+            in_hunk = False
             if workspace_root:
                 marker = str(workspace_root).rstrip("/") + "/"
                 if marker in line:
@@ -161,10 +160,13 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
             body = []
         elif line.startswith("Only in "):
             continue
-        elif line.startswith("--- "):
-            old_missing = "1970-01-01" in line
-        elif line.startswith("+++ "):
-            new_missing = "1970-01-01" in line
+        elif line.startswith("@@") and rel is not None:
+            in_hunk = True
+            body.append(line)
+        elif line.startswith("--- ") and not in_hunk:
+            old_missing = bool(re.search(r"(1969|1970)-", line))
+        elif line.startswith("+++ ") and not in_hunk:
+            new_missing = bool(re.search(r"(1969|1970)-", line))
         elif rel is not None:
             body.append(line)
     flush()
@@ -199,10 +201,33 @@ def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None):
             k: v for k, v in os.environ.items()
             if k not in ("VIRTUAL_ENV", "CONDA_PREFIX", "UV_RUN_RECURSION_DEPTH")
         }
-        verifier = subprocess.run(
-            [bash_bin(), (task_dir / "private" / "run_verifier.sh").as_posix(), ws.as_posix()],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
-        )
+        setup = task_dir / "private" / "setup.sh"
+        if setup.is_file():
+            setup_env = dict(
+                env,
+                TASK_DIR=str(task_dir),
+                WORKSPACE=str(ws),
+                PYTHON=env.get("PYTHON", sys.executable),
+                UV=env.get("UV", "uv"),
+            )
+            try:
+                setup_run = subprocess.run(
+                    [bash_bin(), str(setup)], cwd=ws, env=setup_env,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=900,
+                )
+            except subprocess.TimeoutExpired:
+                return False, "setup timeout in re-verification", None
+            if setup_run.returncode != 0:
+                return False, f"setup failed in re-verification (rc={setup_run.returncode})", None
+        try:
+            verifier = subprocess.run(
+                [bash_bin(), (task_dir / "private" / "run_verifier.sh").as_posix(), ws.as_posix()],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+                timeout=900,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "verifier timeout in re-verification", None
         log_ok, hidden, regression = judge(verifier.stdout + verifier.stderr)
         # 退出码是评分器的最终判据；摘要只用于展示，不能把数量不符/环境错误覆盖成 pass。
         return (verifier.returncode == 0 and log_ok), hidden, regression
@@ -265,7 +290,6 @@ def collect(cfg: _config.Config):
         if (task, run) in seen:
             skipped.append({"task": task, "run": run, "reason": "重复的 (task, run) 记录"})
             continue
-        seen.add((task, run))
         current_fp = fingerprint(task_dir)
         if data.get("fingerprint") != current_fp:
             skipped.append({"task": task, "run": run, "reason": "任务内容已变（指纹不符）"})
@@ -281,6 +305,15 @@ def collect(cfg: _config.Config):
         if not log_path.is_file():
             skipped.append({"task": task, "run": run, "reason": "缺 verifier.log"})
             continue
+        verifier_rc = data.get("verifier_rc")
+        if not isinstance(verifier_rc, int) or isinstance(verifier_rc, bool):
+            skipped.append({"task": task, "run": run, "reason": "缺 verifier_rc，无法判定"})
+            continue
+        if verifier_rc in (2, 3, 124):
+            skipped.append({"task": task, "run": run, "reason": f"verifier 环境/超时失败 rc={verifier_rc}，不评分"})
+            continue
+        # 只有通过全部有效性校验的记录才占用 (task, run)，避免无效记录挡住后面的有效记录。
+        seen.add((task, run))
         log_ok, hidden, regression = judge(log_path.read_text(encoding="utf-8", errors="replace"))
         ok = result_ok(data, log_ok)
         if data.get("verifier_pass") is not None and bool(data.get("verifier_pass")) != ok:
@@ -303,6 +336,8 @@ def collect(cfg: _config.Config):
             "date": str(data.get("finished_at") or "")[:10] or datetime.date.fromtimestamp(run_json.stat().st_mtime).isoformat(),
             "started_at": data.get("started_at"),
             "finished_at": data.get("finished_at"),
+            "fingerprint": current_fp,
+            "setup_sha256": current_setup,
             "package": data.get("package", "workspace"),
             "result": "pass" if ok else "fail",
             "hidden_tests": hidden,
@@ -332,9 +367,20 @@ def metrics(records: list[dict]) -> dict:
     by_task = {}
     for row in records:
         by_task.setdefault(row["task"], []).append(row)
+    def started_key(row):
+        for value in (row.get("started_at"), row.get("finished_at")):
+            if value:
+                try:
+                    return datetime.datetime.fromisoformat(
+                        str(value).replace("Z", "+00:00")
+                    ).timestamp()
+                except ValueError:
+                    pass
+        return float("inf")
+
     tasks = {}
     for task, rows in sorted(by_task.items()):
-        rows = sorted(rows, key=lambda r: (r.get("started_at") or r.get("date") or ""))
+        rows = sorted(rows, key=lambda r: (started_key(r), r.get("run", "")))
         attempts = len(rows)
         passes = sum(1 for r in rows if r["result"] == "pass")
         pass_pow_k = {}

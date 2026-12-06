@@ -2,18 +2,20 @@
 """从 batch/ 生成工作区内的本地发布包 release/tasks/。
 
 每题只带 meta.release.keep 指定的子树；剥离 source 下属于私人轨迹的字段；
-把 release.tags 提升为顶层 category/difficulty；按瘦身后的 public 重算指纹。
-缺 source.license 的题直接拒绝，不设过渡白名单。
+把 release.tags 的 category/difficulty 提升为顶层；按瘦身后的 public 重算指纹。
+缺 source.license 的题直接拒绝；缺验证结果或结果已过期的题默认拒绝，
+只有 meta.release.allow_unvalidated=true 或 --allow-unvalidated 才放行（示例/调试用）。
 
 不做远程上传；推送仍由人执行。
 
-用法: python3 scripts/build_release.py [--workspace DIR] [--task ID]
+用法: python3 scripts/build_release.py [--workspace DIR] [--task ID] [--allow-held] [--allow-unvalidated]
 """
 from __future__ import annotations
 
 import argparse
 import copy
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -21,6 +23,8 @@ import subprocess
 import sys
 
 import _config
+from collect_runs import metrics as compute_metrics
+from collect_runs import setup_sha256
 from task_fingerprint import COVERS, fingerprint
 
 TOOLS = pathlib.Path(__file__).resolve().parent
@@ -35,6 +39,19 @@ DROP_META_FIELDS = ("validation",)
 def check_windows_path(item: str, where: str):
     if "\\" in item or re.match(r"^[A-Za-z]:", item):
         raise SystemExit(f"{where}: 拒绝 Windows 路径或反斜线穿越：{item}")
+
+
+def check_task_links(task_dir: pathlib.Path):
+    """Refuse any symlink or hard link in public/ or private/ before dereferencing copies."""
+    for name in ("public", "private"):
+        root = task_dir / name
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if path.is_symlink():
+                raise SystemExit(f"{task_dir.name}: 禁止软链 {name}/{path.relative_to(root)}")
+            if path.is_file() and path.stat().st_nlink > 1:
+                raise SystemExit(f"{task_dir.name}: 禁止硬链 {name}/{path.relative_to(root)}")
 
 
 def copy_keep(public: pathlib.Path, dst: pathlib.Path, keep: list[str]):
@@ -75,16 +92,21 @@ def public_meta(meta: dict) -> dict:
     for key in DROP_META_FIELDS:
         out.pop(key, None)
     source = out.get("source", {})
-    for key in PRIVATE_SOURCE_FIELDS:
-        source.pop(key, None)
-    tags = meta.get("release", {}).get("tags", {})
-    out.update(tags)
+    if isinstance(source, dict):
+        for key in PRIVATE_SOURCE_FIELDS:
+            source.pop(key, None)
+    # 只接受白名单标签，禁止 release.tags 覆盖 source/evaluation/verifier。
+    tags = meta.get("release", {}).get("tags", {}) or {}
+    if isinstance(tags, dict):
+        for key in ("category", "difficulty"):
+            if tags.get(key):
+                out[key] = tags[key]
     out["status"] = "released"
     out.pop("fingerprint", None)
     return out
 
 
-def build_task(task_dir: pathlib.Path, out_root: pathlib.Path) -> bool:
+def build_task(task_dir: pathlib.Path, tasks_root: pathlib.Path) -> bool:
     meta_path = task_dir / "meta.json"
     if not meta_path.is_file():
         return False
@@ -112,49 +134,88 @@ def build_task(task_dir: pathlib.Path, out_root: pathlib.Path) -> bool:
         raise SystemExit(f"{task_dir.name}: release.keep 必须是非空列表")
     run_gate("verify_meta.py", task_dir)
     run_gate("check_leaks.py", task_dir)
+    check_task_links(task_dir)
 
-    out = out_root / "tasks" / task_dir.name
-    if out.exists():
-        shutil.rmtree(out)
-    (out / "public").mkdir(parents=True)
-    copy_keep(task_dir / "public", out / "public", keep)
-    for name in ("TASK.md",):
-        src = task_dir / name
-        if not src.is_file():
-            raise SystemExit(f"{task_dir.name}: 缺 {name}")
-        shutil.copy2(src, out / name)
-    for src in sorted(task_dir.glob("REVIEW-*.md")):
-        shutil.copy2(src, out / src.name)
-    shutil.copytree(task_dir / "private", out / "private", symlinks=False, ignore=IGNORE)
+    tasks_root.mkdir(parents=True, exist_ok=True)
+    final = tasks_root / task_dir.name
+    tmp = tasks_root / f".{task_dir.name}.tmp-{os.getpid()}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        (tmp / "public").mkdir(parents=True)
+        copy_keep(task_dir / "public", tmp / "public", keep)
+        for name in ("TASK.md",):
+            src = task_dir / name
+            if not src.is_file():
+                raise SystemExit(f"{task_dir.name}: 缺 {name}")
+            shutil.copy2(src, tmp / name)
+        for src in sorted(task_dir.glob("REVIEW-*.md")):
+            shutil.copy2(src, tmp / src.name)
+        shutil.copytree(task_dir / "private", tmp / "private", symlinks=False, ignore=IGNORE)
 
-    meta_out = public_meta(meta)
-    meta_out["fingerprint"] = {"algorithm": "sha256", "value": "", "covers": COVERS}
-    out_meta = out / "meta.json"
-    out_meta.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    meta_out["fingerprint"]["value"] = fingerprint(out)
-    out_meta.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        verifier = meta.get("verifier", {})
+        for path in verifier.get("test_paths", []) or []:
+            if not (tmp / "public" / path).exists():
+                raise SystemExit(
+                    f"{task_dir.name}: release.keep 裁掉了 verifier.test_paths：public/{path}"
+                )
+        cheat = verifier.get("cheat_path")
+        if isinstance(cheat, str) and cheat and not (tmp / "public" / cheat).is_file():
+            raise SystemExit(
+                f"{task_dir.name}: release.keep 裁掉了 verifier.cheat_path：public/{cheat}"
+            )
 
-    files = sum(1 for p in out.rglob("*") if p.is_file())
-    size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
-    print(f"{task_dir.name}: {files} 个文件, {size / 1024:.0f} KB -> {out}")
+        meta_out = public_meta(meta)
+        meta_out["fingerprint"] = {"algorithm": "sha256", "value": "", "covers": COVERS}
+        out_meta = tmp / "meta.json"
+        out_meta.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        meta_out["fingerprint"]["value"] = fingerprint(tmp)
+        out_meta.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        if final.exists():
+            shutil.rmtree(final)
+        os.replace(tmp, final)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+    files = sum(1 for p in final.rglob("*") if p.is_file())
+    size = sum(p.stat().st_size for p in final.rglob("*") if p.is_file())
+    print(f"{task_dir.name}: {files} 个文件, {size / 1024:.0f} KB -> {final}")
     return True
 
 
-def copy_validation(cfg: _config.Config, out_root: pathlib.Path):
-    src = cfg.path("validation")
-    if not src.is_dir():
-        return
+def copy_validation(cfg: _config.Config, out_root: pathlib.Path, built: set[str]):
     dst = out_root / "validation"
     if dst.exists():
         shutil.rmtree(dst)
+    src = cfg.path("validation")
+    if not src.is_dir():
+        return
     dst.mkdir(parents=True)
-    for name in ("results.json",):
-        path = src / name
-        if path.is_file():
-            shutil.copy2(path, dst / name)
+    results_path = src / "results.json"
+    if results_path.is_file():
+        results = json.loads(results_path.read_text(encoding="utf-8"))
+        runs = [r for r in results.get("runs", []) if r.get("task") in built]
+        filtered = {
+            "harness": results.get("harness"),
+            "packages": results.get("packages"),
+            "patch_check": results.get("patch_check"),
+            "metrics": compute_metrics(runs),
+            "held": [x for x in results.get("held", []) if x.get("task") in built],
+            "incomplete": [x for x in results.get("incomplete", []) if x.get("task") in built],
+            "skipped": [x for x in results.get("skipped", []) if x.get("task") in built],
+            "runs": runs,
+        }
+        (dst / "results.json").write_text(
+            json.dumps(filtered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
     patches = src / "patches"
     if patches.is_dir():
-        shutil.copytree(patches, dst / "patches", symlinks=False, ignore=IGNORE)
+        (dst / "patches").mkdir(exist_ok=True)
+        for path in sorted(patches.iterdir()):
+            if path.is_file() and any(path.name.startswith(task + ".") for task in built):
+                shutil.copy2(path, dst / "patches" / path.name)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -162,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     _config.add_workspace_arg(parser)
     parser.add_argument("--task", help="只构建一道题")
     parser.add_argument("--allow-held", action="store_true", help="显式允许 held 题打包（仅调试用）")
+    parser.add_argument("--allow-unvalidated", action="store_true", help="允许没有当前验证结果的题打包（仅调试用）")
     args = parser.parse_args(argv)
     cfg = _config.load(args.workspace, require=True)
     batch = cfg.path("batch")
@@ -170,11 +232,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"batch 目录不存在: {batch}")
 
     results_path = cfg.path("validation") / "results.json"
-    held, incomplete = set(), set()
-    if results_path.is_file():
-        results = json.loads(results_path.read_text(encoding="utf-8"))
-        held = {x.get("task") for x in results.get("held", []) if x.get("task")}
-        incomplete = {x.get("task") for x in results.get("incomplete", []) if x.get("task")}
+    results = json.loads(results_path.read_text(encoding="utf-8")) if results_path.is_file() else None
+    runs = results.get("runs", []) if results else []
+    held = {x.get("task") for x in results.get("held", []) if x.get("task")} if results else set()
+    incomplete = {x.get("task") for x in results.get("incomplete", []) if x.get("task")} if results else set()
 
     if args.task:
         tasks = [batch / args.task]
@@ -185,25 +246,65 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(
             f"{', '.join(blocked)}: 收集结果为 held；修复后重跑，或显式 --allow-held"
         )
-    if not args.task:
-        # 完整构建先清掉旧 tasks/，避免禁发/删除的题留下旧副本。
-        tasks_out = out_root / "tasks"
-        if tasks_out.exists():
-            shutil.rmtree(tasks_out)
 
-    built = 0
+    built: set[str] = set()
     for task_dir in tasks:
         name = task_dir.name
+        meta_path = task_dir / "meta.json"
+        if not meta_path.is_file():
+            continue
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        release = meta.get("release") or {}
+        if release.get("enabled") is False or meta.get("status") == "held":
+            # 不发布的题不要求验证结果；build_task 会跳过并清理旧副本。
+            if build_task(task_dir, out_root / "tasks"):
+                built.add(name)
+            elif args.task:
+                stale = out_root / "tasks" / name
+                if stale.exists():
+                    shutil.rmtree(stale)
+            continue
+        allow_unvalidated = args.allow_unvalidated or bool(release.get("allow_unvalidated"))
+        if name in incomplete and not allow_unvalidated:
+            raise SystemExit(
+                f"{name}: 收集结果为 incomplete（少于 2 次已评分实跑）；"
+                "补齐后重跑，或显式 --allow-unvalidated（仅调试）"
+            )
+        if not allow_unvalidated:
+            if results is None:
+                raise SystemExit(
+                    f"{name}: 缺 validation/results.json；先跑 collect_runs，"
+                    "或显式 --allow-unvalidated（仅调试）"
+                )
+            task_runs = [r for r in runs if r.get("task") == name]
+            if not task_runs:
+                raise SystemExit(f"{name}: 没有已评分实跑记录；先跑 collect_runs")
+            current_fp = fingerprint(task_dir)
+            current_setup = setup_sha256(task_dir)
+            if not any(r.get("fingerprint") == current_fp for r in task_runs):
+                raise SystemExit(f"{name}: 验证结果与当前题目指纹不符（已过期）；重新 collect")
+            if not any((r.get("setup_sha256") or "") == current_setup for r in task_runs):
+                raise SystemExit(f"{name}: 验证结果的 setup_sha256 与当前不符（已过期）；重新 collect")
         if name in incomplete:
             print(f"⚠️ {name}: 收集结果为 incomplete（少于 2 次已评分实跑）")
-        if build_task(task_dir, out_root):
-            built += 1
+        if build_task(task_dir, out_root / "tasks"):
+            built.add(name)
         elif args.task:
             stale = out_root / "tasks" / name
             if stale.exists():
                 shutil.rmtree(stale)
-    copy_validation(cfg, out_root)
-    if built == 0:
+
+    # 成功构建后再清理 stale，避免构建失败时先毁掉旧发布包。
+    tasks_root = out_root / "tasks"
+    if tasks_root.is_dir():
+        for existing in sorted(tasks_root.iterdir()):
+            if existing.is_dir() and existing.name not in built:
+                shutil.rmtree(existing)
+    copy_validation(cfg, out_root, built)
+    dataset = out_root / "dataset"
+    if dataset.exists():
+        shutil.rmtree(dataset)
+    if not built:
         print("没有可打包的题。")
     return 0
 

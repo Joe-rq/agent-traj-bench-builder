@@ -20,8 +20,11 @@
 | `build_release.py` | `release/tasks/01-duration-cli/` 生成；13 个文件 |
 | `build_dataset.py` | 1 行 `tasks.jsonl`；字段齐全 |
 | `scan_release.py` | 0 命中 |
-| 单元 / 端到端测试 | 31/31 通过 |
+| 单元 / 端到端测试 | 53/53 通过 |
 | 仓库自扫 | `python3 scripts/scan_release.py .` 0 命中 |
+| 路径穿越 / 软硬链 | `test_paths`、`cheat_path`、`release.keep` 的 `..`/Windows 路径/软链/硬链均被闸拒绝；静态闸失败时 selfcheck 不再执行动态探针 |
+| setup 完整性 | setup 在自检/实跑中运行后，若改动 public 产品代码或测试则判失败 |
+| 发布闸 | 缺 results、指纹/setup 过期、`incomplete`、`held` 默认拒绝；示例用 `allow_unvalidated=true` |
 | `bench.toml` 路径搬移 | `index` / `batch` / `runs` / `validation` / `release` 改到 `alt/` 后，`verify_meta` / `selfcheck` / `run_task` / `collect_runs` / `build_release` / `build_dataset` / `scan_release` 全过 |
 | 真实 Codex agent run | 2026-12-06 尝试；Codex 实跑端点持续 `Reconnecting... waiting for network`（Responses WebSocket），15 分钟外层超时，未评分。Codex 评审端点正常；待网络恢复重跑 |
 | 耗时 | < 1 分钟（不含 clone） |

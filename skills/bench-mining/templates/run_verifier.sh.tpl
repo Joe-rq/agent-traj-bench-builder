@@ -66,6 +66,9 @@ for path in meta.get("verifier", {}).get("test_paths", []):
 PY
 while IFS= read -r path; do
   [ -z "$path" ] && continue
+  case "$path" in
+    /*|*..*) echo "invalid test_paths: $path" >&2; exit 2 ;;
+  esac
   src="$HERE/../public/$path"
   dst="$TMP/$path"
   [ -e "$src" ] || { echo "missing pristine path: public/$path" >&2; exit 2; }

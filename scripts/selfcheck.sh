@@ -11,6 +11,15 @@ TOOLS="$(cd "$(dirname "$0")" && pwd)"
 PY="${PYTHON:-python3}"
 command -v "$PY" >/dev/null 2>&1 || PY=python
 export PYTHONIOENCODING="${PYTHONIOENCODING:-utf-8}"
+VERIFIER_TIMEOUT="${VERIFIER_TIMEOUT:-900}"
+TIMEOUT_BIN="$(command -v timeout || command -v gtimeout || true)"
+run_verifier() {
+  if [ -n "$TIMEOUT_BIN" ]; then
+    "$TIMEOUT_BIN" "$VERIFIER_TIMEOUT" bash "$1/private/run_verifier.sh" "$2" > "$3" 2>&1
+  else
+    bash "$1/private/run_verifier.sh" "$2" > "$3" 2>&1
+  fi
+}
 
 BENCH="${BENCH_ROOT:-}"
 TASK=""
@@ -60,9 +69,15 @@ for dir in "${tasks[@]}"; do
   checked=$((checked + 1))
   name="$(basename "$dir")"
   echo "==================== $name ===================="
+  gate_fail=0
 
-  "$PY" "$TOOLS/verify_meta.py" "$dir" || fail=1
-  "$PY" "$TOOLS/check_leaks.py" "$dir" || fail=1
+  "$PY" "$TOOLS/verify_meta.py" "$dir" || gate_fail=1
+  "$PY" "$TOOLS/check_leaks.py" "$dir" || gate_fail=1
+  if [ "$gate_fail" -ne 0 ]; then
+    echo "✗ 静态闸失败；跳过该题的动态探针（避免用非法 test_paths/cheat_path 执行 verifier）" >&2
+    fail=1
+    continue
+  fi
 
   if [ ! -f "$dir/private/run_verifier.sh" ]; then
     echo "✗ 缺 private/run_verifier.sh" >&2
@@ -70,12 +85,49 @@ for dir in "${tasks[@]}"; do
     continue
   fi
 
+  # setup 完整性：只允许写 .venv / ENVIRONMENT.md / 缓存，不许改产品代码与测试。
+  if [ -f "$dir/private/setup.sh" ]; then
+    setup_ws="$(mktemp -d)"
+    cp -R "$dir/public/." "$setup_ws/"
+    ( cd "$setup_ws" && TASK_DIR="$dir" WORKSPACE="$setup_ws" PYTHON="$PY" UV="${UV:-uv}" \
+        bash "$dir/private/setup.sh" ) > "$setup_ws.log" 2>&1
+    setup_rc=$?
+    if [ "$setup_rc" -ne 0 ]; then
+      echo "✗ setup 在自检中失败" >&2
+      tail -5 "$setup_ws.log" | sed 's/^/  /'
+      fail=1
+      rm -rf "$setup_ws" "$setup_ws.log"
+      continue
+    fi
+    diff -ruN --exclude=.venv --exclude=ENVIRONMENT.md --exclude=__pycache__ \
+      --exclude=.pytest_cache --exclude=.mypy_cache --exclude=node_modules \
+      "$dir/public" "$setup_ws" > "$setup_ws.diff" 2>/dev/null || true
+    if [ -s "$setup_ws.diff" ]; then
+      echo "✗ setup 修改了 public/ 中的产品代码或测试" >&2
+      head -20 "$setup_ws.diff" | sed 's/^/  /'
+      fail=1
+      rm -rf "$setup_ws" "$setup_ws.log" "$setup_ws.diff"
+      continue
+    fi
+    rm -rf "$setup_ws" "$setup_ws.log" "$setup_ws.diff"
+  fi
+
   log="$(mktemp)"
-  bash "$dir/private/run_verifier.sh" "$dir/public" >"$log" 2>&1
+  run_verifier "$dir" "$dir/public" "$log"
   rc=$?
   echo "prefix rc=$rc (expect non-zero)"
   tail -3 "$log" | sed 's/^/  /'
   [ $rc -eq 0 ] && { echo "✗ 父提交应为红" >&2; fail=1; }
+  if ! grep -q '== hidden ==' "$log"; then
+    echo "✗ 父提交日志缺 hidden 分节" >&2
+    fail=1
+  else
+    hidden_section="$(sed -n '/== hidden ==/,/== regression ==/p' "$log")"
+    if ! printf '%s' "$hidden_section" | grep -qE 'FAILED|failed|error|ERROR'; then
+      echo "✗ 父提交 hidden 分节没有失败（不能证明目标行为被暴露）" >&2
+      fail=1
+    fi
+  fi
 
   tmp="$(mktemp -d)"
   cp -R "$dir/public/." "$tmp/"
@@ -86,7 +138,7 @@ for dir in "${tasks[@]}"; do
     continue
   fi
   log2="$(mktemp)"
-  bash "$dir/private/run_verifier.sh" "$tmp" >"$log2" 2>&1
+  run_verifier "$dir" "$tmp" "$log2"
   rc2=$?
   echo "oracle rc=$rc2 (expect 0)"
   tail -3 "$log2" | sed 's/^/  /'
@@ -100,6 +152,9 @@ for dir in "${tasks[@]}"; do
     rm -f "$log" "$log2"
     continue
   fi
+  case "$cheat" in
+    /*|*..*) echo "✗ 非法 cheat_path: $cheat" >&2; fail=1; rm -f "$log" "$log2"; continue ;;
+  esac
 
   # oracle + 掏空测试：评分前应还原测试，仍按期望数量通过。
   tmp="$(mktemp -d)"
@@ -107,7 +162,7 @@ for dir in "${tasks[@]}"; do
   ( cd "$tmp" && git apply -p1 "$dir/private/oracle.patch" )
   printf '%s\n' 'def test_noop():' '    assert False' > "$tmp/$cheat"
   log3="$(mktemp)"
-  bash "$dir/private/run_verifier.sh" "$tmp" >"$log3" 2>&1
+  run_verifier "$dir" "$tmp" "$log3"
   rc3=$?
   echo "cheat+oracle rc=$rc3 (expect 0：测试应被还原)"
   tail -3 "$log3" | sed 's/^/  /'
@@ -119,7 +174,7 @@ for dir in "${tasks[@]}"; do
   cp -R "$dir/public/." "$tmp/"
   printf '%s\n' 'def test_noop():' '    assert False' > "$tmp/$cheat"
   log4="$(mktemp)"
-  bash "$dir/private/run_verifier.sh" "$tmp" >"$log4" 2>&1
+  run_verifier "$dir" "$tmp" "$log4"
   rc4=$?
   echo "cheat+broken rc=$rc4 (expect non-zero：删测试救不了错解)"
   tail -3 "$log4" | sed 's/^/  /'
