@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
@@ -117,6 +118,28 @@ class ReviewFixesTest(unittest.TestCase):
             self.assertEqual(files, ["a b.py"])
             self.assertEqual(changed, 2)
             self.assertIn("a/a b.py", patch.read_text(encoding="utf-8"))
+
+    def test_convert_patch_new_and_deleted_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            (a / "keep.txt").write_text("x", encoding="utf-8")
+            (b / "keep.txt").write_text("x", encoding="utf-8")
+            (a / "gone.txt").write_text("old", encoding="utf-8")
+            (b / "new.txt").write_text("new", encoding="utf-8")
+            diff = helpers.run(["diff", "-ruN", str(a), str(b)])
+            changes = root / "changes.diff"
+            changes.write_text(diff.stdout, encoding="utf-8")
+            files, changed, patch = collect_runs.convert_patch(changes, root / "out.patch", str(b))
+            self.assertEqual(set(files), {"gone.txt", "new.txt"})
+            target = root / "target"
+            shutil.copytree(a, target)
+            applied = helpers.run(["git", "apply", "-p1", str(patch)], cwd=target)
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertFalse((target / "gone.txt").exists())
+            self.assertEqual((target / "new.txt").read_text(encoding="utf-8"), "new")
 
     def test_build_release_rejects_empty_keep(self):
         with tempfile.TemporaryDirectory() as tmp:

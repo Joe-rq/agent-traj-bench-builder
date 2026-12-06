@@ -106,12 +106,30 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
         return [], 0, None
     lines = changes.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
     out, files, rel, body = [], [], None, []
+    old_missing = new_missing = False
 
     def flush():
+        nonlocal old_missing, new_missing
         if rel is not None:
-            out.extend([f"diff --git a/{rel} b/{rel}\n", f"--- a/{rel}\n", f"+++ b/{rel}\n"])
+            if old_missing and not new_missing:
+                out.extend([
+                    f"diff --git a/{rel} b/{rel}\n",
+                    "new file mode 100644\n",
+                    "--- /dev/null\n",
+                    f"+++ b/{rel}\n",
+                ])
+            elif new_missing and not old_missing:
+                out.extend([
+                    f"diff --git a/{rel} b/{rel}\n",
+                    "deleted file mode 100644\n",
+                    f"--- a/{rel}\n",
+                    "+++ /dev/null\n",
+                ])
+            else:
+                out.extend([f"diff --git a/{rel} b/{rel}\n", f"--- a/{rel}\n", f"+++ b/{rel}\n"])
             out.extend(body)
             files.append(rel)
+        old_missing = new_missing = False
 
     for line in lines:
         if line.startswith("diff -ru"):
@@ -130,7 +148,11 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path, workspace_root: str 
             body = []
         elif line.startswith("Only in "):
             continue
-        elif rel is not None and not line.startswith(("--- ", "+++ ")):
+        elif line.startswith("--- "):
+            old_missing = "1970-01-01" in line
+        elif line.startswith("+++ "):
+            new_missing = "1970-01-01" in line
+        elif rel is not None:
             body.append(line)
     flush()
     if not files:
