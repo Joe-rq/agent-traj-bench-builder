@@ -151,6 +151,7 @@ for dir in "${tasks[@]}"; do
     echo "✗ oracle patch 打不上" >&2
     fail=1
     rm -rf "$tmp"
+    cleanup_setup
     continue
   fi
   log2="$(mktemp)"
