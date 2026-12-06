@@ -28,10 +28,7 @@ class GateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             task = helpers.copy_example_task(pathlib.Path(tmp))
             meta = json.loads((task / "meta.json").read_text(encoding="utf-8"))
-            meta["verifier"]["expect"]["hidden"]["ran"] = 4
-            (task / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-            # 期望数与 hidden 数量无关；verify_meta 只校验字段合法，实际数量由 verifier 核对。
-            # 这里改成非法类型来触发 schema 错误。
+            # expect 的字段类型必须合法；实际数量由 verifier 在评分时核对。
             meta["verifier"]["expect"]["hidden"]["ran"] = "four"
             (task / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
             result = helpers.python("verify_meta.py", str(task))

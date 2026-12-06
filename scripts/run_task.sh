@@ -193,8 +193,9 @@ if [ "$VERIFIER_RC" -eq 0 ]; then VERIFIER_PASS="true"; else VERIFIER_PASS="fals
 echo "verifier rc=$VERIFIER_RC"
 tail -5 "$OUT/verifier.log" | sed 's/^/  /'
 
-diff -ru --exclude=.venv --exclude=ENVIRONMENT.md --exclude=__pycache__ \
-  --exclude=.pytest_cache --exclude=node_modules "$DIR/public" "$WS" > "$OUT/changes.diff" 2>/dev/null || true
+diff -ruN --exclude=TASK.md --exclude=.git --exclude=.DS_Store --exclude=.venv \
+  --exclude=ENVIRONMENT.md --exclude=__pycache__ --exclude=.pytest_cache \
+  --exclude=node_modules "$DIR/public" "$WS" > "$OUT/changes.diff" 2>/dev/null || true
 
 FINISHED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 COMPLETED="true"

@@ -47,6 +47,39 @@ class ConfigTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("找不到 bench.toml", result.stderr)
 
+    def test_init_then_scan_synthetic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = pathlib.Path(tmp) / "ws"
+            root = helpers.ROOT / "examples" / "sessions"
+            result = helpers.python("init_workspace.py", "--dest", str(ws), "--claude-root", str(root))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            scan = helpers.python("scan_claude.py", "--workspace", str(ws))
+            self.assertEqual(scan.returncode, 0, scan.stderr)
+            rows = (ws / "index" / "claude_sessions.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(rows), 1)
+
+    def test_relocated_paths_still_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            alt = ws / "alt" / "batch"
+            alt.mkdir(parents=True)
+            shutil.move(str(ws / "batch" / "01-duration-cli"), str(alt / "01-duration-cli"))
+            (ws / "batch").rmdir()
+            bench = ws / "bench.toml"
+            text = bench.read_text(encoding="utf-8")
+            for old, new in (
+                ('index = "index"', 'index = "alt/index"'),
+                ('batch = "batch"', 'batch = "alt/batch"'),
+                ('runs = "batch/runs"', 'runs = "alt/batch/runs"'),
+                ('validation = "validation"', 'validation = "alt/validation"'),
+                ('release = "release"', 'release = "alt/release"'),
+            ):
+                text = text.replace(old, new)
+            bench.write_text(text, encoding="utf-8")
+            result = helpers.bash("selfcheck.sh", "--workspace", str(ws))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("selfcheck 通过", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

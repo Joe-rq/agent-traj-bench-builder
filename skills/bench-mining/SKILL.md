@@ -39,7 +39,7 @@ metadata:
 | 2 选候选 | 四维打分 → `candidates/CANDIDATES.md` | `python3 scripts/dump_session.py <会话>` | 四维不过关的明确写「不推荐」 |
 | 3 切题 | 父提交快照 + 修复提交的隐藏测试与 oracle | `git archive <cut>` | **父提交红、oracle 绿** |
 | 4 打包 | `TASK.md` · `public/` · `private/` · `meta.json` | 见 [templates/](templates/) | 目录完整，`meta.json` 字段齐 |
-| 5 过闸 | 断言映射、泄漏检查、自检、改测试探针、指纹 | `python3 scripts/verify_meta.py` · `bash scripts/selfcheck.sh` | 全绿 |
+| 5 过闸 | 断言映射、泄漏检查、自检、改测试探针、指纹 | `python3 scripts/verify_meta.py batch/<id>` · `bash scripts/selfcheck.sh` | 全绿 |
 | 6 实跑 | 干净 agent 跑题并评分 | `bash scripts/run_task.sh <task> run-01` | ≥2 次已评分、≥1 次通过；0 通过进 `held` |
 | 7 发布 | 瘦身到本地发布包、生成数据集与指标 | `collect_runs.py` → `build_release.py` → `build_dataset.py` → `scan_release.py` | `scan_release.py` 0 命中；人点头才推 |
 

@@ -44,7 +44,7 @@ bash scripts/selfcheck.sh --workspace examples/workspace
 
 期望：
 
-- 父提交：hidden `1 error, 2 passed` → 红；regression `1 passed`。
+- 父提交：hidden `1 failed, 2 passed` → 红；regression `1 passed`。
 - oracle：hidden `3 passed`；regression `1 passed` → 绿。
 - `cheat+oracle` → 绿（测试被还原）；`cheat+broken` → 红（删测试救不了错解）。
 

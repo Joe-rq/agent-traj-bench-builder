@@ -38,8 +38,8 @@ def row(task_dir: pathlib.Path, release_root: pathlib.Path, runs: list, metrics,
             path = release_root / rel
             run["agent_patch"] = path.read_text(encoding="utf-8") if path.is_file() else ""
     return {
-        "id": meta["id"],
-        "title": meta["title"],
+        "id": meta.get("id", task_dir.name),
+        "title": meta.get("title", ""),
         "category": meta.get("category") or meta.get("release", {}).get("tags", {}).get("category"),
         "difficulty": meta.get("difficulty") or meta.get("release", {}).get("tags", {}).get("difficulty"),
         "instruction": (task_dir / "TASK.md").read_text(encoding="utf-8"),
@@ -55,11 +55,11 @@ def row(task_dir: pathlib.Path, release_root: pathlib.Path, runs: list, metrics,
         "assertion_default": meta.get("assertion_default"),
         "verifier_expect": meta.get("verifier", {}).get("expect"),
         "evaluation": meta.get("evaluation"),
-        "pass_criteria": meta["verifier"]["pass_criteria"],
-        "baseline": meta["baseline"],
+        "pass_criteria": meta.get("verifier", {}).get("pass_criteria", ""),
+        "baseline": meta.get("baseline", {}),
         "validation": runs,
         "metrics": metrics,
-        "source": meta["source"],
+        "source": meta.get("source", {}),
         "license": license_info,
     }
 

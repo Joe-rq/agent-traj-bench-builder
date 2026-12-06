@@ -69,7 +69,7 @@
     "apply": "git apply -p1 private/oracle.patch"
   },
   "baseline": {
-    "prefix_result": "hidden: 1 error, 2 passed；regression: 1 passed",
+    "prefix_result": "hidden: 1 failed, 2 passed；regression: 1 passed",
     "fix_result": "hidden: 3 passed；regression: 1 passed",
     "measured_at": "2026-12-06"
   },
@@ -99,7 +99,7 @@
   },
   "fingerprint": {
     "algorithm": "sha256",
-    "value": "fbbd0d41a192bb565d6fd94f4f5133d35615032f4378bcbcf78ce83d507aa94f",
+    "value": "cddaa2d50da8cbd9d742650dd459d9392fb9771333d619fe9ff7dffa5112707a",
     "covers": [
       "TASK.md",
       "public/",

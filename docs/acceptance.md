@@ -20,6 +20,7 @@
 | `build_release.py` | `release/tasks/01-duration-cli/` 生成；13 个文件 |
 | `build_dataset.py` | 1 行 `tasks.jsonl`；字段齐全 |
 | `scan_release.py` | 0 命中 |
+| `bench.toml` 路径搬移 | `index` / `batch` / `runs` / `validation` / `release` 改到 `alt/` 后，`verify_meta` / `selfcheck` / `run_task` / `collect_runs` / `build_release` / `build_dataset` / `scan_release` 全过 |
 | 耗时 | < 1 分钟（不含 clone） |
 
 **说明**：示例的两次 run 分别是 `noop`（不改工作区，红）与 `oracle`（打参考解，绿），用于验证编排与收集链，不是模型评测。`metrics` 里的 `model` 是 `noop, oracle-runner`，不应当作能力数据引用。

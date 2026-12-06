@@ -87,6 +87,14 @@ python3 <builder>/scripts/scan_codex.py
 
 接下来按 [`skills/bench-mining/reference.md`](../skills/bench-mining/reference.md) 的第 4–10 节选候选、切题、过闸、实跑、发布。
 
+如果只想用合成会话验证扫描链：
+
+```bash
+python3 scripts/init_workspace.py --dest /tmp/bench-demo --claude-root "$PWD/examples/sessions"
+python3 scripts/scan_claude.py --workspace /tmp/bench-demo
+cat /tmp/bench-demo/index/claude_sessions.jsonl
+```
+
 ## 常见卡点
 
 | 现象 | 处理 |

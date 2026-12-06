@@ -5,8 +5,11 @@ from duration_cli.parser import parse_duration
 
 class TestDurationHidden(unittest.TestCase):
     def test_multi_unit(self):
-        self.assertEqual(parse_duration("1h30m"), 5400)
-        self.assertEqual(parse_duration("2h15m30s"), 8130)
+        try:
+            self.assertEqual(parse_duration("1h30m"), 5400)
+            self.assertEqual(parse_duration("2h15m30s"), 8130)
+        except ValueError as exc:
+            self.fail(f"multi-unit duration was rejected: {exc}")
 
     def test_single_unit_still_works(self):
         self.assertEqual(parse_duration("2h"), 7200)

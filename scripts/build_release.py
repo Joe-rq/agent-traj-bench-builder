@@ -22,7 +22,8 @@ import _config
 from task_fingerprint import COVERS, fingerprint
 
 IGNORE = shutil.ignore_patterns(
-    ".git", "__pycache__", "*.pyc", ".venv", "node_modules", ".pytest_cache", ".mypy_cache"
+    ".git", "__pycache__", "*.pyc", ".venv", "node_modules",
+    ".pytest_cache", ".mypy_cache", ".DS_Store",
 )
 PRIVATE_SOURCE_FIELDS = ("session_id", "session_span", "trajectory_evidence")
 DROP_META_FIELDS = ("validation",)
@@ -65,14 +66,19 @@ def build_task(task_dir: pathlib.Path, out_root: pathlib.Path) -> bool:
     if not meta_path.is_file():
         return False
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    release = meta.get("release", {})
+    release = meta.get("release") or {}
+    if not isinstance(release, dict):
+        raise SystemExit(f"{task_dir.name}: release 必须是对象")
     if release.get("enabled") is False:
         print(f"skip {task_dir.name}: release.enabled=false")
         return False
     if meta.get("status") == "held":
         print(f"skip {task_dir.name}: status=held")
         return False
-    license_name = str((meta.get("source") or {}).get("license", "")).strip()
+    source = meta.get("source") or {}
+    if not isinstance(source, dict):
+        raise SystemExit(f"{task_dir.name}: source 必须是对象")
+    license_name = str(source.get("license", "")).strip()
     if not license_name or license_name.lower() == "unknown":
         raise SystemExit(
             f"{task_dir.name}: 缺 source.license；公开版拒绝打包。"

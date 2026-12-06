@@ -40,8 +40,15 @@ if [ "$IS_WINDOWS" -eq 1 ]; then
   ARGS+=( -c 'windows.sandbox="unelevated"' )
 fi
 
-CODEX_HOME="$CLEAN_HOME" timeout "$TIMEOUT_SECONDS" codex "${ARGS[@]}" - \
-  < "$RUN_DIR/prompt.md" > "$RUN_DIR/agent.jsonl" 2> "$RUN_DIR/agent.stderr"
+# macOS 默认没有 timeout；优先 timeout，其次 gtimeout，都没有就不加超时（由 runner 退出码兜底）。
+TIMEOUT_BIN="$(command -v timeout || command -v gtimeout || true)"
+if [ -n "$TIMEOUT_BIN" ]; then
+  CODEX_HOME="$CLEAN_HOME" "$TIMEOUT_BIN" "$TIMEOUT_SECONDS" codex "${ARGS[@]}" - \
+    < "$RUN_DIR/prompt.md" > "$RUN_DIR/agent.jsonl" 2> "$RUN_DIR/agent.stderr"
+else
+  CODEX_HOME="$CLEAN_HOME" codex "${ARGS[@]}" - \
+    < "$RUN_DIR/prompt.md" > "$RUN_DIR/agent.jsonl" 2> "$RUN_DIR/agent.stderr"
+fi
 rc=$?
 cp "$RUN_DIR/last-message.txt" "$RUN_DIR/agent.stdout" 2>/dev/null || : > "$RUN_DIR/agent.stdout"
 

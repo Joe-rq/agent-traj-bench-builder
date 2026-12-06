@@ -12,7 +12,9 @@ import argparse
 import pathlib
 import sys
 
-BENCH_TOML = """# bench 工作区配置。路径相对于本文件所在目录。
+def bench_toml(claude_root: str) -> str:
+    root = str(claude_root).replace("\\", "/")
+    return f"""# bench 工作区配置。路径相对于本文件所在目录。
 [workspace]
 index = "index"
 candidates = "candidates"
@@ -22,7 +24,7 @@ validation = "validation"
 release = "release"
 
 [scan.claude]
-root = "~/.claude/projects"
+root = "{root}"
 since = ""
 
 [scan.opencode]
@@ -79,6 +81,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="初始化 bench 工作区")
     parser.add_argument("--dest", required=True, help="目标目录")
     parser.add_argument("--force", action="store_true", help="覆盖已存在的文件")
+    parser.add_argument(
+        "--claude-root",
+        default="~/.claude/projects",
+        help="写入 bench.toml 的 Claude 会话目录；示例可用 <builder>/examples/sessions",
+    )
     args = parser.parse_args(argv)
 
     dest = pathlib.Path(args.dest).expanduser().resolve()
@@ -86,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("index", "candidates", "batch", "batch/runs", "validation", "release", "_tmp"):
         (dest / name).mkdir(parents=True, exist_ok=True)
 
-    write(dest / "bench.toml", BENCH_TOML, args.force)
+    write(dest / "bench.toml", bench_toml(args.claude_root), args.force)
     write(dest / ".gitignore", GITIGNORE, args.force)
     write(dest / "candidates" / "CANDIDATES.md", CANDIDATES, args.force)
     print(f"\n工作区已就绪: {dest}")

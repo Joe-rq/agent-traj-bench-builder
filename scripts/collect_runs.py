@@ -103,7 +103,7 @@ def convert_patch(changes: pathlib.Path, dst: pathlib.Path):
             files.append(rel)
 
     for line in lines:
-        if line.startswith("diff -ru "):
+        if line.startswith("diff -ru"):
             flush()
             try:
                 rel = line.split()[-1].split("/workspace/", 1)[1]
@@ -238,6 +238,8 @@ def collect(cfg: _config.Config):
             "task": task,
             "run": run,
             "date": str(data.get("finished_at") or "")[:10] or datetime.date.fromtimestamp(run_json.stat().st_mtime).isoformat(),
+            "started_at": data.get("started_at"),
+            "finished_at": data.get("finished_at"),
             "package": data.get("package", "workspace"),
             "result": "pass" if ok else "fail",
             "hidden_tests": hidden,
@@ -269,6 +271,7 @@ def metrics(records: list[dict]) -> dict:
         by_task.setdefault(row["task"], []).append(row)
     tasks = {}
     for task, rows in sorted(by_task.items()):
+        rows = sorted(rows, key=lambda r: (r.get("started_at") or r.get("date") or ""))
         attempts = len(rows)
         passes = sum(1 for r in rows if r["result"] == "pass")
         pass_pow_k = {}
