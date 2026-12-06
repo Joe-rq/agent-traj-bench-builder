@@ -334,6 +334,8 @@ python3 scripts/scan_release.py release/
 ```
 
 - `build_release.py` 只带 `meta.release.keep` 指定的子树；剥离 `source.session_id` / `session_span` / `trajectory_evidence`；把 `release.tags` 提升为顶层 `category` / `difficulty`；按瘦身后的 `public/` 重算指纹；缺 `source.license` 直接拒绝。
+- 打包前会跑 `verify_meta.py` 与 `check_leaks.py`；`release.keep` 为空、题包有结构性泄漏时直接拒绝。
+- `validation/results.json` 里 `held` 的题默认拒绝打包；`--allow-held` 仅用于调试。`incomplete` 只警告，不阻塞。
 - `status=held` 或 `release.enabled=false` 的题不打包。
 - `build_dataset.py` 生成一行一题的 `tasks.jsonl`，字段与公开数据集对齐。
 - `scan_release.py` 必须 0 命中：本机路径、真实邮箱、疑似密钥、私有仓/内部模型名。

@@ -89,8 +89,6 @@ def build_task(task_dir: pathlib.Path, out_root: pathlib.Path) -> bool:
     if not meta_path.is_file():
         return False
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    run_gate("verify_meta.py", task_dir)
-    run_gate("check_leaks.py", task_dir)
     release = meta.get("release") or {}
     if not isinstance(release, dict):
         raise SystemExit(f"{task_dir.name}: release 必须是对象")
@@ -112,6 +110,8 @@ def build_task(task_dir: pathlib.Path, out_root: pathlib.Path) -> bool:
     keep = release.get("keep")
     if not isinstance(keep, list) or not keep:
         raise SystemExit(f"{task_dir.name}: release.keep 必须是非空列表")
+    run_gate("verify_meta.py", task_dir)
+    run_gate("check_leaks.py", task_dir)
 
     out = out_root / "tasks" / task_dir.name
     if out.exists():
@@ -180,6 +180,12 @@ def main(argv: list[str] | None = None) -> int:
         tasks = [batch / args.task]
     else:
         tasks = sorted(p for p in batch.iterdir() if p.is_dir() and (p / "meta.json").is_file())
+    blocked = [p.name for p in tasks if p.name in held and not args.allow_held]
+    if blocked:
+        raise SystemExit(
+            f"{', '.join(blocked)}: 收集结果为 held；修复后重跑，或显式 --allow-held"
+        )
+    if not args.task:
         # 完整构建先清掉旧 tasks/，避免禁发/删除的题留下旧副本。
         tasks_out = out_root / "tasks"
         if tasks_out.exists():
@@ -188,8 +194,6 @@ def main(argv: list[str] | None = None) -> int:
     built = 0
     for task_dir in tasks:
         name = task_dir.name
-        if name in held and not args.allow_held:
-            raise SystemExit(f"{name}: 收集结果为 held；修复后重跑，或显式 --allow-held")
         if name in incomplete:
             print(f"⚠️ {name}: 收集结果为 incomplete（少于 2 次已评分实跑）")
         if build_task(task_dir, out_root):

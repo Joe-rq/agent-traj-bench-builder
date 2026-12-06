@@ -20,7 +20,10 @@
 | `build_release.py` | `release/tasks/01-duration-cli/` 生成；13 个文件 |
 | `build_dataset.py` | 1 行 `tasks.jsonl`；字段齐全 |
 | `scan_release.py` | 0 命中 |
+| 单元 / 端到端测试 | 31/31 通过 |
+| 仓库自扫 | `python3 scripts/scan_release.py .` 0 命中 |
 | `bench.toml` 路径搬移 | `index` / `batch` / `runs` / `validation` / `release` 改到 `alt/` 后，`verify_meta` / `selfcheck` / `run_task` / `collect_runs` / `build_release` / `build_dataset` / `scan_release` 全过 |
+| 真实 Codex agent run | 2026-12-06 尝试；Codex 实跑端点持续 `Reconnecting... waiting for network`（Responses WebSocket），15 分钟外层超时，未评分。Codex 评审端点正常；待网络恢复重跑 |
 | 耗时 | < 1 分钟（不含 clone） |
 
 **说明**：示例的两次 run 分别是 `noop`（不改工作区，红）与 `oracle`（打参考解，绿），用于验证编排与收集链，不是模型评测。`metrics` 里的 `model` 是 `noop, oracle-runner`，不应当作能力数据引用。

@@ -79,6 +79,7 @@ def strings_in(obj):
         if isinstance(value, str):
             yield from value.splitlines()
         elif isinstance(value, dict):
+            stack.extend(value.keys())
             stack.extend(value.values())
         elif isinstance(value, list):
             stack.extend(value)

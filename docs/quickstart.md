@@ -69,6 +69,7 @@ python3 scripts/scan_release.py examples/workspace/release
 ```
 
 `collect_runs.py` 会把每份 agent 补丁重打到 pristine `public/` 上复核；`scan_release.py` 必须 0 命中。
+如果只跑过 1 次 noop，`collect_runs` 会把示例题标为 `incomplete`；`build_release` 会打印警告但仍能打包。两次都失败则进 `held`，默认拒绝打包。
 
 ## 6. 建自己的工作区
 
