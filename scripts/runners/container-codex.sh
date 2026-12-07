@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 容器版 Codex runner：OS 级文件系统隔离。
+# 容器版 Codex runner：隔离 agent 阶段（不是端到端安全）。
 # 只挂载 workspace / 本次输出 / auth 副本；根只读、非 root UID、cap-drop ALL。
+# 宿主 verifier 仍会执行 agent 改过的代码；不可信 agent 需要隔离 verifier/VM。
 # 输入/输出契约与 codex.sh 相同；额外可设 BENCH_CONTAINER_IMAGE / BENCH_SYNC_AUTH /
 # BENCH_CONTAINER_MEMORY / BENCH_CONTAINER_CPUS / BENCH_CONTAINER_PIDS。
 set -uo pipefail
@@ -23,23 +24,13 @@ if [ "$(id -u)" -eq 0 ]; then
   exit 2
 fi
 
-printf '%s\n' "$PROMPT" > "$RUN_DIR/prompt.md"
 CLEAN_HOME="$(mktemp -d)"
 AGENT_OUT="$(mktemp -d)"
 CID="bench-codex-$$-$RANDOM"
-cleanup() {
-  docker rm -f "$CID" >/dev/null 2>&1 || true
-  rm -rf "$CLEAN_HOME" "$AGENT_OUT"
-}
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-
-if [ -f "$REAL_CODEX_HOME/auth.json" ]; then
-  cp "$REAL_CODEX_HOME/auth.json" "$CLEAN_HOME/auth.json"
-  chmod 600 "$CLEAN_HOME/auth.json" 2>/dev/null || true
-else
-  echo "⚠️ 找不到 $REAL_CODEX_HOME/auth.json；容器内 Codex 未登录。" >&2
-fi
+CIDFILE="$RUN_DIR/container.cid"
+case "$WORKSPACE$AGENT_OUT$CLEAN_HOME" in
+  *,*) echo "路径不能含逗号（Docker --mount CSV）。" >&2; exit 2 ;;
+esac
 
 CODEX_ARGS=( exec -s danger-full-access -C /workspace --skip-git-repo-check --ephemeral
              --ignore-user-config --ignore-rules
@@ -51,7 +42,7 @@ if [ -n "$MODEL" ]; then
   CODEX_ARGS+=( -m "$MODEL" )
 fi
 
-DOCKER_ARGS=( run --rm -i --name "$CID" --read-only
+DOCKER_ARGS=( run --rm -i --name "$CID" --cidfile "$CIDFILE" --read-only
               --tmpfs /tmp:rw,size=512m
               --cap-drop ALL
               --security-opt no-new-privileges
@@ -68,7 +59,9 @@ DOCKER_ARGS=( run --rm -i --name "$CID" --read-only
               -w /workspace )
 
 if [ "${BENCH_CONTAINER_DRY_RUN:-0}" = "1" ]; then
+  # 只打印参数，不写 prompt、不复制 auth、不注册 cleanup。
   printf '%s\n' "${DOCKER_ARGS[@]}" "$IMAGE" codex "${CODEX_ARGS[@]}"
+  rm -rf "$CLEAN_HOME" "$AGENT_OUT"
   exit 0
 fi
 
@@ -81,6 +74,27 @@ if ! docker info >/dev/null 2>&1; then
   exit 2
 fi
 
+printf '%s\n' "$PROMPT" > "$RUN_DIR/prompt.md"
+if [ -f "$REAL_CODEX_HOME/auth.json" ]; then
+  cp "$REAL_CODEX_HOME/auth.json" "$CLEAN_HOME/auth.json"
+  chmod 600 "$CLEAN_HOME/auth.json" 2>/dev/null || true
+else
+  echo "⚠️ 找不到 $REAL_CODEX_HOME/auth.json；容器内 Codex 未登录。" >&2
+fi
+if [ "$SYNC_AUTH" = "1" ]; then
+  echo "⚠️ BENCH_SYNC_AUTH=1 会把容器内 auth 副本回写宿主；仅可信 agent。" >&2
+fi
+
+cleanup() {
+  if [ -f "$CIDFILE" ]; then
+    docker rm -f "$(cat "$CIDFILE")" >/dev/null 2>&1 || true
+    rm -f "$CIDFILE"
+  fi
+  rm -rf "$CLEAN_HOME" "$AGENT_OUT"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
 # 宿主只传 stdin；容器内 stdout/stderr 写临时目录，退出后再安全拷回 RUN_DIR。
 "$PY" "$TOOLS/run_with_timeout.py" "$TIMEOUT_SECONDS" docker "${DOCKER_ARGS[@]}" \
   "$IMAGE" codex "${CODEX_ARGS[@]}" \
@@ -88,7 +102,9 @@ fi
 rc=$?
 
 # 先强制停止容器，再读输出；避免 FIFO/软链阻塞或跟随宿主路径。
-docker rm -f "$CID" >/dev/null 2>&1 || true
+if [ -f "$CIDFILE" ]; then
+  docker rm -f "$(cat "$CIDFILE")" >/dev/null 2>&1 || true
+fi
 
 # 只接受普通文件；拒绝软链/FIFO/设备/超大文件。O_NOFOLLOW 防输出路径被换成宿主软链。
 if ! "$PY" - "$AGENT_OUT" "$RUN_DIR" <<'PY'

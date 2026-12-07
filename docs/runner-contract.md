@@ -59,7 +59,9 @@ runner 必须写：
 
 ## 容器版：`runners/container-codex.sh`
 
-给不可信 agent 的 OS 级文件系统边界：
+> **只隔离 agent 阶段，不是端到端安全。** 宿主 verifier 仍会 import/执行 agent 改过的产品代码，以宿主用户权限读 `private/`、oracle 与凭据；对不可信 agent，verifier 也必须放进独立容器/VM，或只用于可信 agent。
+
+给 agent 阶段的 OS 级文件系统边界：
 
 ```bash
 bash docker/codex/build.sh          # 构建 agent-traj-bench-codex:latest

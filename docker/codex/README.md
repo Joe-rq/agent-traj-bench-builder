@@ -1,6 +1,8 @@
 # 容器版 Codex runner
 
-`scripts/runners/container-codex.sh` 用 Docker 给 agent 一个 OS 级文件系统边界：
+> **只隔离 agent 阶段，不是端到端安全。** 宿主机上的 `run_verifier.sh` 仍会 import/执行 agent 改过的产品代码；它没有容器边界，能读 `private/`、oracle 与宿主凭据。对不可信 agent，verifier 也必须放进独立容器/VM，或只用于可信 agent。
+
+`scripts/runners/container-codex.sh` 用 Docker 给 **agent 阶段** 一个 OS 级文件系统边界：
 
 - 只挂载 `workspace`（rw）、本次输出目录（rw）、auth 副本（rw）；
 - 根文件系统 `--read-only`，`/tmp` 用 tmpfs；
@@ -40,16 +42,17 @@ runner = "container-codex"
 
 ## 隔离承诺与残余
 
-**已隔离**：宿主文件系统（除三个挂载点）、其他题包、`private/`、宿主 home、宿主环境变量。
+**已隔离（仅 agent 阶段）**：宿主文件系统（除三个挂载点）、其他题包、`private/`、宿主 home、宿主环境变量。
 - 输出回收：先 `docker rm -f` 停容器，再只接受普通文件；拒绝软链/FIFO/设备/超大文件（`O_NOFOLLOW` + 100 MB 上限），避免输出软链把宿主文件拷进 `agent.stdout`。
 - 资源：默认 memory 4g、2 CPU、512 PID、nofile 1024；可用 `BENCH_CONTAINER_MEMORY` / `BENCH_CONTAINER_CPUS` / `BENCH_CONTAINER_PIDS` 调整。workspace/out/auth 的磁盘配额 v1 未做。
 - 代理：显式清空 `HTTP(S)_PROXY` / `NO_PROXY` / `ALL_PROXY`，防止 Docker 配置把代理凭据注入容器；需要代理时显式配置（v1 未内置）。
 - root：拒绝宿主 UID 0；以 root 跑时 `--user 0:0` 不是隔离。
 
 **未隔离**：
-- `auth.json` 以副本挂到 `/auth`，agent 仍可读；Codex 刷新 token 时副本会变。默认**不**同步回真实 `~/.codex`；需要同步时设 `BENCH_SYNC_AUTH=1`，且只对可信 agent 使用。
-- 容器默认有网络，agent 可以把可读内容发到网络；对不可信 agent，请用专用低权限 Codex 账号，或在宿主机上做 egress 白名单/代理注入（v1 未内置）。
-- 容器不能阻止 agent 在 workspace 内执行代码；评分仍在宿主机进行，verifier 只接受无软链的工作区（见 runner 契约）。
+- **宿主 verifier（P0）**：评分阶段在宿主机运行 `run_verifier.sh`，会 import agent 改过的产品代码；agent 可在模块顶层植入代码，读 `private/`、oracle、`~/.codex/auth.json` 或修改宿主文件。无软链检查只防路径逃逸，不是代码沙箱。对不可信 agent 需要把 verifier 放进独立容器/VM。
+- `auth.json` 以副本挂到 `/auth`，agent 仍可读；Codex 刷新 token 时副本会变。默认**不**同步回真实 `~/.codex`；需要同步时设 `BENCH_SYNC_AUTH=1`，且只对可信 agent 使用（失败/超时也会同步）。
+- 容器默认有网络，agent 可以把可读内容发到网络；对不可信 agent，请用专用低权限 Codex 账号，并在宿主机上做 egress 白名单/代理注入（v1 未内置）。低权限账号仍可能被盗用，不能替代凭据代理。
+- 容器不能阻止 agent 在 workspace 内执行代码；评分在宿主机进行。
 
 ## 冒烟
 
