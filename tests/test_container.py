@@ -32,7 +32,9 @@ class ContainerRunnerTest(unittest.TestCase):
 
     def test_container_runner_scores_noop(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            root = pathlib.Path(tmp)
+            (root / "secret").write_text("host-secret", encoding="utf-8")
+            ws = helpers.copy_example_workspace(root / "ws")
             result = helpers.bash(
                 "run_task.sh", "--workspace", str(ws), "01-duration-cli", "run-container-fake",
                 env={
@@ -41,13 +43,13 @@ class ContainerRunnerTest(unittest.TestCase):
                 },
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            run_json = json.loads(
-                (ws / "batch" / "runs" / "01-duration-cli" / "run-container-fake" / "run.json")
-                .read_text(encoding="utf-8")
-            )
+            run_dir = ws / "batch" / "runs" / "01-duration-cli" / "run-container-fake"
+            run_json = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
             self.assertTrue(run_json["completed"])
             self.assertFalse(run_json["verifier_pass"])
             self.assertEqual(run_json["runner"], "container-codex")
+            # 宿主 tmp/secret 没有挂进容器；容器里 /secret 必须不存在。
+            self.assertIn("CANARY_BLOCKED", (run_dir / "agent.stdout").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
