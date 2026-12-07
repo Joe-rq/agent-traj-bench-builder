@@ -19,7 +19,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Python syntax
-        run: python -m py_compile $(git ls-files '*.py')
+        run: |
+          python - <<'PY'
+          import pathlib
+          import subprocess
+
+          files = subprocess.check_output(["git", "ls-files", "*.py"], text=True).splitlines()
+          for name in files:
+              compile(pathlib.Path(name).read_text(encoding="utf-8"), name, "exec")
+          print(f"compiled {len(files)} file(s)")
+          PY
 
       - name: Bash syntax
         run: |
