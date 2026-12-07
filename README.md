@@ -22,7 +22,7 @@
 需要：**Python 3.11+**、`git`、`bash`。示例不需要网络，也不需要 Codex。
 
 ```bash
-git clone <this-repo> agent-traj-bench-builder
+git clone https://github.com/Joe-rq/agent-traj-bench-builder.git agent-traj-bench-builder
 cd agent-traj-bench-builder
 
 # 1) 静态闸：父红 / oracle 绿 / 改测试探针

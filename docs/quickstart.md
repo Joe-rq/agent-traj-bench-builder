@@ -12,7 +12,7 @@
 ## 1. 拿到本仓
 
 ```bash
-git clone <this-repo> agent-traj-bench-builder
+git clone https://github.com/Joe-rq/agent-traj-bench-builder.git agent-traj-bench-builder
 cd agent-traj-bench-builder
 ```
 
