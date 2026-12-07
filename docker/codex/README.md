@@ -59,4 +59,4 @@ BENCH_RUNNER=container-codex bash scripts/run_task.sh --workspace "$tmp" 01-dura
 
 ## 已验证
 
-2026-12-07：镜像 `agent-traj-bench-codex:latest`（codex 0.174.0）构建成功；示例 `run-container-02` **PASS**（agent 在容器内改 `duration_cli/parser.py`，verifier rc=0，约 61 秒）。第一次 run 因 Docker 内 bwrap 无用户命名空间权限失败，改为容器内 `danger-full-access` 后通过。
+2026-12-07：镜像 `agent-traj-bench-codex:latest`（codex 0.174.0）构建成功；示例 `run-container-02` **PASS**（agent 在容器内改 `duration_cli/parser.py`，verifier rc=0，约 61 秒）。第一次 run 因 Docker 内 bwrap 无用户命名空间权限失败，改为容器内 `danger-full-access` 后通过。假 codex canary 确认宿主 `/secret` 在容器内不可读。
