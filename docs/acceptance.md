@@ -20,7 +20,7 @@
 | `build_release.py` | `release/tasks/01-duration-cli/` 生成；13 个文件 |
 | `build_dataset.py` | 1 行 `tasks.jsonl`；字段齐全 |
 | `scan_release.py` | 0 命中 |
-| 单元 / 端到端测试 | 65/65 通过（容器测试在无 Docker 时 skip） |
+| 单元 / 端到端测试 | 67/67 通过（容器测试在无 Docker 时 skip） |
 | 仓库自扫 | `python3 scripts/scan_release.py .` 0 命中 |
 | 容器 runner | 镜像构建成功（codex 0.174.0）；假 codex 镜像端到端 run 通过（read-only / 宿主 UID / 三处挂载） |
 | 真实容器 Codex run | `run-container-02` **PASS**：agent 在容器内改 `duration_cli/parser.py`，verifier rc=0，约 61 秒；`run.json.model` 为 `codex-container-default`（需在 `bench.toml` 设 `model` 才记实际模型名） |
@@ -36,21 +36,25 @@
 
 ## Level 2 · 陌生 agent 复现
 
-定义：新上下文 agent 只拿本仓 + 合成会话 + 合成源仓，按 README 独立做出同结构的 `batch/01-duration-cli`，通过静态闸；记录模型、耗时、卡点与误判。
+定义：新上下文 agent 只拿本仓 + 合成会话 + 合成源仓，按 README 独立做出同结构题包（本次用合成 `slugify-cli`），通过静态闸；记录模型、耗时、卡点与误判。
 
 | 项 | 结果 |
 |---|---|
-| 日期 | 待跑 |
-| 模型 / harness | 待定 |
-| 耗时 | 待记录 |
-| 卡点 | 待记录 |
-| 误判 | 待记录 |
-| 结论 | 待定 |
+| 日期 | 2026-12-07 |
+| 模型 / harness | DeepSeek V4.1 Flash（opencode 网关）· fresh Claude Code subagent |
+| 输入 | 公开仓 clone（`085153d`）+ 合成 `slugify-cli` cut/fix + 合成 Claude 会话（本地验收夹具，未入库） |
+| 耗时 | 约 5–6 分钟（含读文档、切题、返工） |
+| 结果 | `verify_meta` / `check_leaks` / `selfcheck` 全 rc=0；hidden 3 + regression 1；父提交 1 passed / 2 failed，oracle 3 passed / 1 passed；`public/` 与 `git archive cut` 逐字节一致；指纹已写入 |
+| 卡点 | ① `examples/duration-cli/make_repo.sh` 传相对 DEST 会失效（已修为先转绝对路径）；② 源快照可能带入 `__pycache__`/`.pyc`（`make_repo.sh` 已清理，`check_leaks.py` 已把缓存列为结构性泄漏）；③ 模板默认 uv/pytest，unittest 题应复用示例 verifier（已在模板/reference 注明） |
+| 误判 | 验收说明写 hidden 3 + regression 1，而 fixture 的 fix 测试共 4 条；正确解读是「3 条新增行为做 hidden，cut 自带的 1 条做 regression」，与示例模式一致 |
+| 结论 | **公开仓足以让陌生 agent 独立复现**；上述两个真实坑已在仓内修复。 |
+
+**说明**：本次 Level 2 用 `slugify-cli` 而非 `duration-cli`，避免 agent 直接复制仓内示例答案；题包结构与 `examples/workspace/batch/01-duration-cli` 一致。
 
 ## 发布前人工确认
 
-- [ ] 许可证：代码 MIT；示例 MIT；数据集 CC-BY-4.0
-- [ ] 隐私：无真实会话 ID、引文、本机路径、真实邮箱
-- [ ] 源仓许可：示例 `source.license=MIT`；真实题逐题确认
-- [ ] `scan_release.py` 0 命中
-- [ ] 公开仓首次 push 前人点头
+- [x] 许可证：代码 MIT；示例 MIT；数据集 CC-BY-4.0
+- [x] 隐私：无真实会话 ID、引文、本机路径、真实邮箱
+- [x] 源仓许可：示例 `source.license=MIT`；真实题逐题确认
+- [x] `scan_release.py` 0 命中
+- [x] 公开仓首次 push 前人点头

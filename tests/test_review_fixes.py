@@ -570,6 +570,31 @@ class ReviewFixesTest(unittest.TestCase):
             self.assertIn("--cap-drop", result.stdout)
             self.assertIn("/workspace", result.stdout)
 
+    def test_check_leaks_rejects_pycache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = helpers.copy_example_task(pathlib.Path(tmp))
+            cache = task / "public" / "__pycache__"
+            cache.mkdir()
+            (cache / "x.pyc").write_bytes(b"x")
+            result = helpers.python("check_leaks.py", str(task))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("禁止", result.stdout + result.stderr)
+
+    def test_make_repo_accepts_relative_dest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = helpers.run(
+                ["bash", str(helpers.ROOT / "examples" / "duration-cli" / "make_repo.sh"), "relative-demo"],
+                cwd=tmp,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            repo = pathlib.Path(tmp) / "relative-demo"
+            self.assertTrue((repo / "duration_cli" / "parser.py").is_file())
+            fixed = helpers.run(
+                ["git", "-C", str(repo), "show", "fix:duration_cli/parser.py"],
+            )
+            self.assertEqual(fixed.returncode, 0, fixed.stderr)
+            self.assertIn("finditer", fixed.stdout)
+
     def test_build_release_rejects_empty_keep(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")

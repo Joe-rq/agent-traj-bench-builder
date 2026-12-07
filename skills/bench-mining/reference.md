@@ -171,6 +171,8 @@ cd batch/<id>/public && git apply -p1 ../private/oracle.patch   # 必须干净�
 - 只跑本题相关测试 + 必要的回归子集，不跑整个仓库。
 - 在 `meta.json` 里登记 `cheat_path`（一条会被 agent 改写的测试文件），供 `selfcheck.sh` 做「掏空测试」探针。
 
+零依赖 / unittest 题可直接复用 `examples/workspace/batch/01-duration-cli/private/run_verifier.sh`；模板默认 uv/pytest，按题替换。示例的 verifier 会先拒绝工作区里的软链，再还原 `test_paths`、注入 hidden、核对 `expect`。
+
 ### 5.8 任务级环境 `private/setup.sh`
 
 取代「按题名写分支装依赖」：
@@ -246,7 +248,7 @@ bash scripts/selfcheck.sh --task <id>              # 单题
 
 `verify_meta.py` 校验：每条 hidden 测试都有 `assertion_map`；`verifier.expect` 的 runner 与字段合法；`test_paths` 在 `public/` 下存在且没有 `..`；`cheat_path` 是 `public/` 下的真实文件；`evaluation.rankable` 是布尔值且为 `false` 时有 `reason`；`source.license` 非空且不是 `unknown`；`release.keep` 路径存在，`release.tags` 含 `category` / `difficulty`。
 
-`check_leaks.py` 判失败的结构性泄漏：`public/` 下出现 `.git`、`private/`、`hidden/`、`oracle*.patch`、`run_verifier.sh`，或指向题外的软链。文本里出现「隐藏测试 / 参考解 / 修复提交」只警告，不判失败。
+`check_leaks.py` 判失败的结构性泄漏：`public/` 下出现 `.git`、`private/`、`hidden/`、`oracle*.patch`、`run_verifier.sh`、`__pycache__`、`.pyc`、`.pytest_cache`、`.venv`、`node_modules`、`.DS_Store`，或软链/硬链。文本里出现「隐藏测试 / 参考解 / 修复提交」只警告，不判失败。
 
 `selfcheck.sh` 会先跑 `verify_meta.py` 和泄漏检查，再跑父提交（期望非 0）与 oracle（期望 0）；还会跑两条改测试探针：oracle + 掏空测试仍须绿（测试被还原），未修复 + 掏空测试仍须红（删测试救不了错解）。任一不符即 exit 1。
 

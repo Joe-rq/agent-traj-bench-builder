@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # 在 workspace 的临时副本里先还原测试、再注入隐藏测试并运行。不修改原 workspace。
+# 零依赖 / unittest 题可直接复用 examples/workspace/batch/01-duration-cli/private/run_verifier.sh；
+# 本模板默认 uv/pytest，按题替换。
 # 退出码：0 = 通过；1 = 测试失败/数量不符；2 = 用法或目录错误；3 = 环境/依赖准备失败。
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

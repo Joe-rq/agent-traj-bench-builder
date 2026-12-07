@@ -10,14 +10,21 @@
 import pathlib
 import sys
 
-FORBIDDEN_DIRS = {".git", "private", "hidden"}
-FORBIDDEN_NAMES = {"oracle.patch", "run_verifier.sh"}
+FORBIDDEN_DIRS = {
+    ".git", "private", "hidden", "__pycache__", ".pytest_cache",
+    ".mypy_cache", ".venv", "node_modules",
+}
+FORBIDDEN_NAMES = {"oracle.patch", "run_verifier.sh", ".DS_Store"}
 TEXT_MARKERS = ("oracle.patch", "run_verifier.sh", "private/hidden", "隐藏测试", "参考解", "修复提交")
 MAX_SCAN_BYTES = 2 * 1024 * 1024
 
 
 def is_forbidden_file(name: str) -> bool:
-    return name in FORBIDDEN_NAMES or name.startswith("oracle") and name.endswith(".patch")
+    return (
+        name in FORBIDDEN_NAMES
+        or name.endswith(".pyc")
+        or (name.startswith("oracle") and name.endswith(".patch"))
+    )
 
 
 def looks_binary(data: bytes) -> bool:
