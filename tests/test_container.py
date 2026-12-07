@@ -4,6 +4,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 import helpers
@@ -24,32 +25,78 @@ class ContainerRunnerTest(unittest.TestCase):
             capture_output=True, text=True, timeout=600,
         )
         if result.returncode != 0:
-            raise unittest.SkipTest(f"fake image build failed: {result.stderr[-500:]}")
+            raise RuntimeError(f"fake image build failed: {result.stderr[-800:]}")
 
     @classmethod
     def tearDownClass(cls):
         subprocess.run([DOCKER, "rmi", "-f", cls.image], capture_output=True)
 
+    def _run(self, ws, run_id, extra_env=None):
+        env = {
+            "BENCH_RUNNER": "container-codex",
+            "BENCH_CONTAINER_IMAGE": self.image,
+        }
+        if extra_env:
+            env.update(extra_env)
+        return helpers.bash(
+            "run_task.sh", "--workspace", str(ws), "01-duration-cli", run_id, env=env
+        )
+
     def test_container_runner_scores_noop(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "secret").write_text("host-secret", encoding="utf-8")
+            host_codex = root / "host-codex"
+            host_codex.mkdir()
+            auth = host_codex / "auth.json"
+            auth.write_text('{"tokens":{"access_token":"fake"}}', encoding="utf-8")
+            auth_before = auth.read_bytes()
+
             ws = helpers.copy_example_workspace(root / "ws")
-            result = helpers.bash(
-                "run_task.sh", "--workspace", str(ws), "01-duration-cli", "run-container-fake",
-                env={
-                    "BENCH_RUNNER": "container-codex",
-                    "BENCH_CONTAINER_IMAGE": self.image,
-                },
-            )
+            result = self._run(ws, "run-container-fake", {"CODEX_HOME": str(host_codex)})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
             run_dir = ws / "batch" / "runs" / "01-duration-cli" / "run-container-fake"
             run_json = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
             self.assertTrue(run_json["completed"])
             self.assertFalse(run_json["verifier_pass"])
             self.assertEqual(run_json["runner"], "container-codex")
-            # 宿主 tmp/secret 没有挂进容器；容器里 /secret 必须不存在。
-            self.assertIn("CANARY_BLOCKED", (run_dir / "agent.stdout").read_text(encoding="utf-8"))
+
+            stdout = (run_dir / "agent.stdout").read_text(encoding="utf-8")
+            self.assertIn("CANARY_BLOCKED", stdout)
+            self.assertIn("ROOT_BLOCKED", stdout)
+            self.assertIn(f"UID={os.getuid()}", stdout)
+            # 默认 BENCH_SYNC_AUTH=0，容器内对 auth 副本的修改不能回写宿主。
+            self.assertEqual(auth.read_bytes(), auth_before)
+
+    def test_container_timeout_cleans_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = helpers.copy_example_workspace(pathlib.Path(tmp) / "ws")
+            bench = ws / "bench.toml"
+            bench.write_text(
+                bench.read_text(encoding="utf-8").replace(
+                    "timeout_seconds = 2400", "timeout_seconds = 2"
+                ),
+                encoding="utf-8",
+            )
+            (ws / "batch" / "01-duration-cli" / "public" / "__fake_sleep").write_text(
+                "", encoding="utf-8"
+            )
+            started = time.time()
+            result = self._run(ws, "run-container-timeout")
+            elapsed = time.time() - started
+            self.assertLess(elapsed, 120, result.stdout + result.stderr)
+
+            run_dir = ws / "batch" / "runs" / "01-duration-cli" / "run-container-timeout"
+            run_json = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+            self.assertFalse(run_json["completed"])
+            self.assertEqual(run_json["agent_rc"], 124)
+
+            names = subprocess.run(
+                [DOCKER, "ps", "-a", "--filter", "name=bench-codex-", "--format", "{{.Names}}"],
+                capture_output=True, text=True,
+            ).stdout.strip()
+            self.assertEqual(names, "")
 
 
 if __name__ == "__main__":

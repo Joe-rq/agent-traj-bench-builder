@@ -1,7 +1,9 @@
+# 生产构建建议把 BASE_IMAGE 固定到 digest，例如：
+#   BASE_IMAGE=node:22-bookworm-slim@sha256:<digest>
 ARG BASE_IMAGE=node:22-bookworm-slim
 FROM ${BASE_IMAGE}
 
-ARG CODEX_VERSION=latest
+ARG CODEX_VERSION=0.174.0
 ARG NPM_REGISTRY=https://registry.npmjs.org/
 ARG INSTALL_TOOLS=1
 RUN npm config set registry "$NPM_REGISTRY" \

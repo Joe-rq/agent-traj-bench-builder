@@ -6,7 +6,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 IMAGE="${BENCH_CONTAINER_IMAGE:-agent-traj-bench-codex:latest}"
-VERSION="${CODEX_VERSION:-latest}"
+VERSION="${CODEX_VERSION:-0.174.0}"
 BASE_IMAGE="${BASE_IMAGE:-node:22-bookworm-slim}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmjs.org/}"
 PLATFORM_ARGS=()
@@ -21,3 +21,4 @@ docker build -t "$IMAGE" \
   --build-arg "INSTALL_TOOLS=${INSTALL_TOOLS:-1}" \
   "$HERE"
 echo "built $IMAGE (codex $VERSION, base $BASE_IMAGE)"
+echo "image id: $(docker image inspect --format '{{.Id}}' "$IMAGE")"

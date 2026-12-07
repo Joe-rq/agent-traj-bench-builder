@@ -68,6 +68,9 @@ BENCH_RUNNER=container-codex bash scripts/run_task.sh <task> run-01
 
 - 只挂 `workspace`（rw）、本次输出（rw）、auth 副本（rw）；不挂宿主 home、题包 `private/`、`batch/runs/`。
 - `--read-only` 根、`/tmp` tmpfs、宿主 UID/GID、`--cap-drop ALL`、`no-new-privileges`。
+- 资源默认 memory 4g / 2 CPU / 512 PID / nofile 1024；`BENCH_CONTAINER_MEMORY` / `BENCH_CONTAINER_CPUS` / `BENCH_CONTAINER_PIDS` 可调。
+- 显式清空 `HTTP(S)_PROXY` / `NO_PROXY` / `ALL_PROXY`，避免 Docker 配置把代理凭据注入；需要代理时显式配置（v1 未内置）。
+- 拒绝宿主 UID 0；输出回收先 `docker rm -f` 停容器，再只接受普通文件（拒绝软链/FIFO/超大）。
 - Codex 内层 sandbox 用 `danger-full-access`（Docker 内 bwrap 无用户命名空间权限）；**容器本身是边界**。
 - 默认不同步 auth；`BENCH_SYNC_AUTH=1` 只对可信 agent 使用。
 - **残余**：auth 副本对容器内 agent 可读；容器默认有网络。对不可信 agent 请用专用低权限 Codex 账号，并在宿主机做 egress 白名单/代理注入（v1 未内置）。
