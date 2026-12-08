@@ -35,6 +35,8 @@ class ContainerRunnerTest(unittest.TestCase):
         env = {
             "BENCH_RUNNER": "container-codex",
             "BENCH_CONTAINER_IMAGE": self.image,
+            # 假 codex 镜像没有 Python；这里只测 agent 容器，评分走宿主 verifier。
+            "BENCH_VERIFIER_CONTAINER": "0",
         }
         if extra_env:
             env.update(extra_env)

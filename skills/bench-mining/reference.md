@@ -268,7 +268,7 @@ bash scripts/run_task.sh <task> run-01
 5. 跑 `private/run_verifier.sh`；
 6. 写 `changes.diff` 与 `run.json`。
 
-> **读隔离边界**：参考 Codex runner 用 `env -i` 只传最小环境、移除 `TASK_DIR`/`BENCH_ROOT`，agent 输出先写临时目录再拷回；但它不承诺 OS 级读隔离（`workspace-write` 限制写，不保证读；`$CODEX_HOME/auth.json` 仍可被同用户进程读取）。需要 OS 级隔离时用 `container-codex`（Docker，只挂 workspace/out/auth 副本）；**它只隔离 agent 阶段，宿主 verifier 仍会执行 agent 改过的代码**，对不可信 agent 还需隔离 verifier/VM；容器也不隔离 auth 副本与网络。
+> **读隔离边界**：参考 Codex runner 用 `env -i` 只传最小环境、移除 `TASK_DIR`/`BENCH_ROOT`，agent 输出先写临时目录再拷回；但它不承诺 OS 级读隔离（`workspace-write` 限制写，不保证读；`$CODEX_HOME/auth.json` 仍可被同用户进程读取）。需要 OS 级隔离时用 `container-codex`（Docker，只挂 workspace/out/auth 副本）；**容器 runner 默认把 verifier 也放进 Docker**（只挂 pristine `public`/`hidden`/`meta`/verifier + workspace，无网络，不挂 oracle/auth/runs），宿主 `codex`/`noop` 仍是宿主 verifier（仅可信 agent）。容器仍不隔离 auth 副本与网络。
 
 runner 契约（`docs/runner-contract.md` 写死）：
 

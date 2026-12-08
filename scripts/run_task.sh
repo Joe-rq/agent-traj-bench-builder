@@ -219,8 +219,23 @@ fi
 
 # 3) 评分
 VERIFIER_TIMEOUT="${VERIFIER_TIMEOUT:-900}"
-"$PY" "$TOOLS/run_with_timeout.py" "$VERIFIER_TIMEOUT" bash "$DIR/private/run_verifier.sh" "$WS" > "$OUT/verifier.log" 2>&1
-VERIFIER_RC=$?
+VERIFIER_CONTAINER="${BENCH_VERIFIER_CONTAINER:-}"
+if [ -z "$VERIFIER_CONTAINER" ]; then
+  case "$RUNNER" in
+    container-*) VERIFIER_CONTAINER=1 ;;
+    *) VERIFIER_CONTAINER=0 ;;
+  esac
+fi
+if [ "$VERIFIER_CONTAINER" = "1" ]; then
+  TASK_DIR="$DIR" WORKSPACE="$WS" LOG="$OUT/verifier.log" \
+    BENCH_VERIFIER_IMAGE="${BENCH_VERIFIER_IMAGE:-agent-traj-bench-codex:latest}" \
+    BENCH_VERIFIER_TIMEOUT="$VERIFIER_TIMEOUT" \
+    bash "$TOOLS/run_verifier_container.sh"
+  VERIFIER_RC=$?
+else
+  "$PY" "$TOOLS/run_with_timeout.py" "$VERIFIER_TIMEOUT" bash "$DIR/private/run_verifier.sh" "$WS" > "$OUT/verifier.log" 2>&1
+  VERIFIER_RC=$?
+fi
 if [ "$VERIFIER_RC" -eq 0 ]; then VERIFIER_PASS="true"; else VERIFIER_PASS="false"; fi
 echo "verifier rc=$VERIFIER_RC"
 tail -5 "$OUT/verifier.log" | sed 's/^/  /'

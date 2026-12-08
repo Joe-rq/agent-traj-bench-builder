@@ -59,7 +59,14 @@ runner 必须写：
 
 ## 容器版：`runners/container-codex.sh`
 
-> **只隔离 agent 阶段，不是端到端安全。** 宿主 verifier 仍会 import/执行 agent 改过的产品代码，以宿主用户权限读 `private/`、oracle 与凭据；对不可信 agent，verifier 也必须放进独立容器/VM，或只用于可信 agent。
+容器 runner（agent）默认把 verifier 也放进 Docker：`BENCH_VERIFIER_CONTAINER=1`。
+verifier 容器只挂 pristine `public/`、`private/hidden/`、`meta.json`、`private/run_verifier.sh` 与 agent workspace（均只读）；**不挂 oracle.patch / setup.sh / auth / runs**，`--network none`、read-only 根、非 root UID、资源限额。
+
+- verifier 镜像：`BENCH_VERIFIER_IMAGE`（默认 `agent-traj-bench-codex:latest`）；任务 verifier 必须离线——容器无网络，用 workspace 的 `.venv` 或镜像内固定依赖。
+- 宿主 `codex` / `noop` runner 仍是宿主 verifier，只用于可信 agent；对不可信 agent 用 `container-codex`（或显式 `BENCH_VERIFIER_CONTAINER=1`）。
+- `BENCH_VERIFIER_CONTAINER=0` 可强制回宿主 verifier（仅调试/可信）。
+
+> **边界**：这闭合了「agent 改产品代码 → 宿主 verifier import 执行」的 P0，但 auth 副本与网络 egress 仍是残余；详见 `docker/codex/README.md`。
 
 给 agent 阶段的 OS 级文件系统边界：
 

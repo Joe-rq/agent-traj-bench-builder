@@ -1,6 +1,6 @@
 # 容器版 Codex runner
 
-> **只隔离 agent 阶段，不是端到端安全。** 宿主机上的 `run_verifier.sh` 仍会 import/执行 agent 改过的产品代码；它没有容器边界，能读 `private/`、oracle 与宿主凭据。对不可信 agent，verifier 也必须放进独立容器/VM，或只用于可信 agent。
+> 容器 runner（agent）默认把 **verifier 也放进 Docker**（`BENCH_VERIFIER_CONTAINER=1`）：只挂 pristine `public` / `hidden` / `meta` / verifier 与 agent workspace（均只读），不挂 oracle/setup/auth/runs，`--network none`。宿主 `codex` / `noop` runner 仍是宿主 verifier，只用于可信 agent。
 
 `scripts/runners/container-codex.sh` 用 Docker 给 **agent 阶段** 一个 OS 级文件系统边界：
 
@@ -49,10 +49,10 @@ runner = "container-codex"
 - root：拒绝宿主 UID 0；以 root 跑时 `--user 0:0` 不是隔离。
 
 **未隔离**：
-- **宿主 verifier（P0）**：评分阶段在宿主机运行 `run_verifier.sh`，会 import agent 改过的产品代码；agent 可在模块顶层植入代码，读 `private/`、oracle、`~/.codex/auth.json` 或修改宿主文件。无软链检查只防路径逃逸，不是代码沙箱。对不可信 agent 需要把 verifier 放进独立容器/VM。
+- **宿主 verifier（仅宿主 runner）**：`codex`/`noop` 路径仍在宿主机运行 `run_verifier.sh`，会 import agent 改过的产品代码；只用于可信 agent。容器 runner 默认用 verifier 容器闭合这条路径。
 - `auth.json` 以副本挂到 `/auth`，agent 仍可读；Codex 刷新 token 时副本会变。默认**不**同步回真实 `~/.codex`；需要同步时设 `BENCH_SYNC_AUTH=1`，且只对可信 agent 使用（失败/超时也会同步）。
 - 容器默认有网络，agent 可以把可读内容发到网络；对不可信 agent，请用专用低权限 Codex 账号，并在宿主机上做 egress 白名单/代理注入（v1 未内置）。低权限账号仍可能被盗用，不能替代凭据代理。
-- 容器不能阻止 agent 在 workspace 内执行代码；评分在宿主机进行。
+- 容器不能阻止 agent 在 workspace 内执行代码；评分在 verifier 容器内进行。
 
 ## 冒烟
 

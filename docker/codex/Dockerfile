@@ -10,7 +10,8 @@ RUN npm config set registry "$NPM_REGISTRY" \
     && npm install -g @openai/codex@${CODEX_VERSION}
 RUN if [ "$INSTALL_TOOLS" = "1" ]; then \
       apt-get update \
-      && apt-get install -y --no-install-recommends git python3 python3-venv ca-certificates \
+      && apt-get install -y --no-install-recommends git python3 python3-venv python3-pip ca-certificates \
+      && pip install --break-system-packages uv \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 

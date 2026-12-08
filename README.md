@@ -120,7 +120,7 @@ tests/              配置、扫描、闸、端到端、发布链
 
 - 不解决「自动找出第 30 道题」：候选选择仍是人 + AI 的判断。
 - 公开包含 hidden 与 oracle，是**可复现种子**，不是排行榜；`evaluation.rankable=false`。
-- 容器 runner 只隔离 **agent 阶段** 的宿主机文件系统；宿主 verifier 仍会执行 agent 改过的代码，能读 `private/`、oracle 与凭据。不可信 agent 需要把 verifier 也放进独立容器/VM；auth 副本与网络同样未隔离。
+- 容器 runner 默认把 **verifier 也放进 Docker**（只挂 pristine `public`/`hidden`/`meta`/verifier + workspace，无网络，不挂 oracle/auth/runs）；宿主 `codex`/`noop` 仍是宿主 verifier，只用于可信 agent。auth 副本与网络 egress 仍是残余。
 - v1 不追求 Windows 全量支持；CI 以 macOS / Linux 为主。
 - 公开版从私有流水线独立分叉，存在双上游漂移；见 [`SYNC.md`](SYNC.md)。
 

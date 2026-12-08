@@ -193,8 +193,11 @@ def bash_bin() -> str:
     return shutil.which("bash") or "bash"
 
 
-def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None):
+def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None, use_container: bool = False):
     """Reproduce the run on a pristine copy: setup → agent patch → verifier.
+
+    With use_container, the verifier runs in Docker (only pristine public / hidden /
+    meta / verifier and the workspace are mounted; no oracle, setup, auth, network).
 
     Returns ("pass" | "fail" | "error", hidden, regression). "error" means the
     re-verification environment failed/timed out and must not be treated as a
@@ -235,6 +238,35 @@ def check_patch(task_dir: pathlib.Path, patch: pathlib.Path | None):
             )
             if applied.returncode != 0:
                 raise SystemExit(f"{patch.name}: 打不上 pristine public：{applied.stderr.strip()}")
+
+        if use_container:
+            helper = pathlib.Path(__file__).resolve().parent / "run_verifier_container.sh"
+            with tempfile.TemporaryDirectory() as log_tmp:
+                log_path = pathlib.Path(log_tmp) / "verifier.log"
+                container_env = dict(
+                    env,
+                    TASK_DIR=str(task_dir),
+                    WORKSPACE=str(ws),
+                    LOG=str(log_path),
+                    BENCH_VERIFIER_IMAGE=os.environ.get(
+                        "BENCH_VERIFIER_IMAGE", "agent-traj-bench-codex:latest"
+                    ),
+                    BENCH_VERIFIER_TIMEOUT=os.environ.get("BENCH_VERIFIER_TIMEOUT", "900"),
+                )
+                try:
+                    proc = subprocess.run(
+                        [bash_bin(), str(helper)], env=container_env,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=1800,
+                    )
+                except subprocess.TimeoutExpired:
+                    return "error", "verifier container timeout in re-verification", None
+                log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+                if proc.returncode in (2, 3, 124):
+                    return "error", f"verifier container rc={proc.returncode}", None
+                log_ok, hidden, regression = judge(log)
+                return ("pass" if proc.returncode == 0 and log_ok else "fail"), hidden, regression
+
         try:
             verifier = subprocess.run(
                 [bash_bin(), (task_dir / "private" / "run_verifier.sh").as_posix(), ws.as_posix()],
@@ -340,7 +372,13 @@ def collect(cfg: _config.Config):
         files, changed, patch = convert_patch(
             run_dir / "changes.diff", patch_path, data.get("workspace_root")
         )
-        check_status, check_hidden, check_regression = check_patch(task_dir, patch)
+        use_container = (
+            str(data.get("runner", "")).startswith("container-")
+            and os.environ.get("BENCH_VERIFIER_CONTAINER", "1") != "0"
+        )
+        check_status, check_hidden, check_regression = check_patch(
+            task_dir, patch, use_container=use_container
+        )
         if check_status == "error":
             raise SystemExit(
                 f"{task} {run}: 补丁重验环境失败/超时（{check_hidden}）；不写 results.json"
